@@ -19,8 +19,8 @@ use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use super::{
-    PROJECT_SELECT, ProjectFact, ProjectRow, ProjectionError, contract_parser_name,
-    conversation_fact, messages, project_fact,
+    ProjectFact, ProjectRow, ProjectionError, contract_parser_name, conversation_fact, messages,
+    project_fact, project_select,
 };
 use crate::outbox::{NormalizedArchiveEvent, OutboxPlacement};
 use crate::pg_instant::{pg_instant_sql, wire_instant};
@@ -258,8 +258,9 @@ pub(crate) async fn reannounce(
     survivors: &Survivors,
 ) -> Result<(), ProjectionError> {
     let mut ordinal = 0_i32;
-    let rows: Vec<ProjectRow> = sqlx::query_as(&format!(
-        "{PROJECT_SELECT} WHERE p.id = ANY($1) ORDER BY p.external_id, p.id"
+    let rows: Vec<ProjectRow> = sqlx::query_as(concat!(
+        project_select!(),
+        " WHERE p.id = ANY($1) ORDER BY p.external_id, p.id"
     ))
     .bind(&survivors.projects)
     .fetch_all(&mut **transaction)
@@ -317,9 +318,9 @@ async fn enqueue(
     event: NormalizedArchiveEvent,
     ordinal: &mut i32,
 ) -> Result<(), ProjectionError> {
-    let rendered: String = sqlx::query_scalar(&format!(
-        "SELECT {}",
-        pg_instant_sql(
+    let rendered: String = sqlx::query_scalar(concat!(
+        "SELECT ",
+        pg_instant_sql!(
             "($1::timestamptz + interval '1 millisecond' + $2::int * interval '1 microsecond')"
         )
     ))

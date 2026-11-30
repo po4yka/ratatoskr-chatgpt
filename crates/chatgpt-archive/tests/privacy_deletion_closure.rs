@@ -411,13 +411,24 @@ async fn retained_project_conversation_and_asset_survive_deletion_of_their_first
 
 /// Every blob reference any committed row holds must name an object that verifies.
 async fn assert_no_dangling_reference(database: &DisposableDatabase, blobs: &BlobStore) {
-    for table in ["exports", "extracted_artifacts", "assets"] {
-        let references: Vec<serde_json::Value> = sqlx::query_scalar(&format!(
-            "SELECT blob_ref FROM chatgpt_archive.{table} WHERE blob_ref IS NOT NULL"
-        ))
-        .fetch_all(database.pool())
-        .await
-        .expect("the references are readable");
+    for (table, query) in [
+        (
+            "exports",
+            "SELECT blob_ref FROM chatgpt_archive.exports WHERE blob_ref IS NOT NULL",
+        ),
+        (
+            "extracted_artifacts",
+            "SELECT blob_ref FROM chatgpt_archive.extracted_artifacts WHERE blob_ref IS NOT NULL",
+        ),
+        (
+            "assets",
+            "SELECT blob_ref FROM chatgpt_archive.assets WHERE blob_ref IS NOT NULL",
+        ),
+    ] {
+        let references: Vec<serde_json::Value> = sqlx::query_scalar(query)
+            .fetch_all(database.pool())
+            .await
+            .expect("the references are readable");
         for encoded in references {
             let reference: BlobRef =
                 serde_json::from_value(encoded).expect("a stored reference decodes");

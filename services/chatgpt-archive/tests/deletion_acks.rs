@@ -109,7 +109,9 @@ async fn disposable_database() -> (sqlx::PgPool, String, String) {
     let admin_url = administrative_url();
     let admin = sqlx::PgPool::connect(&admin_url).await.expect("admin pool");
     let name = format!("xr021_svc_{}", uuid::Uuid::now_v7().simple());
-    sqlx::query(&format!("CREATE DATABASE {name}"))
+    // DDL cannot bind an identifier. `name` is a fixed prefix and a generated UUIDv7 in
+    // simple form, so it holds only `[a-z0-9_]`.
+    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {name}")))
         .execute(&admin)
         .await
         .expect("a disposable database");
@@ -283,8 +285,11 @@ async fn the_service_waits_for_the_durable_consumes_acknowledgements_and_stays_r
 
     drop(service);
     pool.close().await;
-    sqlx::query(&format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"))
-        .execute(&admin)
-        .await
-        .expect("the disposable database is dropped");
+    // `name` is the generated name of the CREATE DATABASE above.
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "DROP DATABASE IF EXISTS {name} WITH (FORCE)"
+    )))
+    .execute(&admin)
+    .await
+    .expect("the disposable database is dropped");
 }

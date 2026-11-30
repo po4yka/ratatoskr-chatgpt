@@ -156,7 +156,9 @@ mod tests {
             .await
             .expect("the administrative database accepts connections");
         let name = format!("xr021_marks_{}", uuid::Uuid::now_v7().simple());
-        sqlx::query(&format!("CREATE DATABASE {name}"))
+        // DDL cannot bind an identifier. `name` is a fixed prefix and a generated UUIDv7 in
+        // simple form, so it holds only `[a-z0-9_]`.
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {name}")))
             .execute(&admin)
             .await
             .expect("a disposable database can be created");
@@ -232,9 +234,12 @@ mod tests {
         transaction.rollback().await.expect("the rollback succeeds");
 
         pool.close().await;
-        sqlx::query(&format!("DROP DATABASE IF EXISTS {name} WITH (FORCE)"))
-            .execute(&admin)
-            .await
-            .expect("the disposable database can be dropped");
+        // `name` is the generated name of the CREATE DATABASE above.
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "DROP DATABASE IF EXISTS {name} WITH (FORCE)"
+        )))
+        .execute(&admin)
+        .await
+        .expect("the disposable database can be dropped");
     }
 }

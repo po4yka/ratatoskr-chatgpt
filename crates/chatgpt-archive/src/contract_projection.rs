@@ -264,9 +264,16 @@ type ProjectRow = (
     Option<String>,
 );
 
-const PROJECT_SELECT: &str = "SELECT p.id, p.external_id, p.title, p.description, p.instructions,
-                                     p.parser_name, p.parser_version
-                              FROM chatgpt_archive.projects p";
+/// The project columns a [`ProjectRow`] reads. It expands to a string literal, so a query that
+/// `concat!`s it stays a `&'static str`.
+macro_rules! project_select {
+    () => {
+        "SELECT p.id, p.external_id, p.title, p.description, p.instructions,
+                p.parser_name, p.parser_version
+         FROM chatgpt_archive.projects p"
+    };
+}
+use project_select;
 
 /// A project fact's record, the provenance it is announced with, and its content digest.
 struct ProjectFact {
@@ -307,8 +314,9 @@ async fn project_candidates(
     scope: &FactScope<'_>,
     base: &AiArchiveProvenance,
 ) -> Result<Vec<Candidate>, ProjectionError> {
-    let rows: Vec<ProjectRow> = sqlx::query_as(&format!(
-        "{PROJECT_SELECT}
+    let rows: Vec<ProjectRow> = sqlx::query_as(concat!(
+        project_select!(),
+        "
              JOIN chatgpt_archive.export_entity_observations o
                ON o.entity_kind = 'project' AND o.entity_id = p.id
              WHERE o.export_id = $1 ORDER BY p.external_id, p.id"

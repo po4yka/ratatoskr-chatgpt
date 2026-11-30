@@ -96,7 +96,9 @@ impl DisposableDatabase {
             .await
             .expect("the administrative database accepts connections");
         let name = format!("xr021_{}", Uuid::now_v7().simple());
-        sqlx::query(&format!("CREATE DATABASE {name}"))
+        // DDL cannot bind an identifier. `name` is a fixed prefix and a generated UUIDv7 in
+        // simple form, so it holds only `[a-z0-9_]`.
+        sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {name}")))
             .execute(&admin)
             .await
             .expect("a disposable database can be created");
@@ -125,10 +127,11 @@ impl DisposableDatabase {
     /// behind for inspection, which is what a failing test should do.
     pub(crate) async fn discard(self) {
         self.database.pool().close().await;
-        sqlx::query(&format!(
+        // `self.name` is the generated name that `create` built; see the note there.
+        sqlx::query(sqlx::AssertSqlSafe(format!(
             "DROP DATABASE IF EXISTS {} WITH (FORCE)",
             self.name
-        ))
+        )))
         .execute(&self.admin)
         .await
         .expect("the disposable database can be dropped");

@@ -6,10 +6,20 @@
 
 use ratatoskr_identifiers::WireTimestamp;
 
-/// SQL that renders `expression` as a UTC instant with a microsecond fraction.
-pub(crate) fn pg_instant_sql(expression: &str) -> String {
-    format!("to_char({expression} AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US')")
+/// SQL that renders the literal `expression` as a UTC instant with a microsecond fraction.
+///
+/// It expands to a string literal, so a query that `concat!`s it stays a `&'static str`:
+/// sqlx accepts that text as audited SQL without `AssertSqlSafe`.
+macro_rules! pg_instant_sql {
+    ($expression:literal) => {
+        concat!(
+            "to_char(",
+            $expression,
+            " AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS.US')"
+        )
+    };
 }
+pub(crate) use pg_instant_sql;
 
 /// The canonical wire instant of a [`pg_instant_sql`] rendering.
 pub(crate) fn wire_instant(rendered: &str) -> Option<WireTimestamp> {
@@ -28,7 +38,7 @@ pub(crate) fn wire_instant(rendered: &str) -> Option<WireTimestamp> {
 pub(crate) async fn database_now(
     transaction: &mut sqlx::Transaction<'_, sqlx::Postgres>,
 ) -> Result<WireTimestamp, sqlx::Error> {
-    let rendered: String = sqlx::query_scalar(&format!("SELECT {}", pg_instant_sql("now()")))
+    let rendered: String = sqlx::query_scalar(concat!("SELECT ", pg_instant_sql!("now()")))
         .fetch_one(&mut **transaction)
         .await?;
     wire_instant(&rendered).ok_or_else(|| {

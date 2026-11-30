@@ -59,12 +59,12 @@ pub(super) async fn conversation_rows(
     transaction: &mut Tx<'_>,
     export_id: Uuid,
 ) -> Result<Vec<ConversationRow>, sqlx::Error> {
-    let rows: Vec<HeaderRow> = sqlx::query_as(&format!(
-        "{select}
+    let rows: Vec<HeaderRow> = sqlx::query_as(concat!(
+        header_select!(),
+        "
          JOIN chatgpt_archive.export_entity_observations o
            ON o.entity_kind = 'conversation' AND o.entity_id = c.id
          WHERE o.export_id = $1 ORDER BY c.external_id, c.id",
-        select = header_select(),
     ))
     .bind(export_id)
     .fetch_all(&mut **transaction)
@@ -77,9 +77,9 @@ pub(super) async fn conversation_rows_of(
     transaction: &mut Tx<'_>,
     ids: &[Uuid],
 ) -> Result<Vec<ConversationRow>, sqlx::Error> {
-    let rows: Vec<HeaderRow> = sqlx::query_as(&format!(
-        "{select} WHERE c.id = ANY($1) ORDER BY c.external_id, c.id",
-        select = header_select(),
+    let rows: Vec<HeaderRow> = sqlx::query_as(concat!(
+        header_select!(),
+        " WHERE c.id = ANY($1) ORDER BY c.external_id, c.id",
     ))
     .bind(ids)
     .fetch_all(&mut **transaction)
@@ -87,15 +87,22 @@ pub(super) async fn conversation_rows_of(
     Ok(rows.into_iter().map(header).collect())
 }
 
-fn header_select() -> String {
-    format!(
-        "SELECT c.id, c.external_id, c.title, c.project_id, {created}, {updated},
+/// The conversation columns a [`HeaderRow`] reads. It expands to a string literal, so a query
+/// that `concat!`s it stays a `&'static str`.
+macro_rules! header_select {
+    () => {
+        concat!(
+            "SELECT c.id, c.external_id, c.title, c.project_id, ",
+            pg_instant_sql!("c.provider_created_at"),
+            ", ",
+            pg_instant_sql!("c.provider_updated_at"),
+            ",
                 c.parser_name, c.parser_version
-         FROM chatgpt_archive.conversations c",
-        created = pg_instant_sql("c.provider_created_at"),
-        updated = pg_instant_sql("c.provider_updated_at"),
-    )
+         FROM chatgpt_archive.conversations c"
+        )
+    };
 }
+use header_select;
 
 fn header(
     (id, external_id, title, project_id, created_at, updated_at, parser_name, parser_version): HeaderRow,
@@ -230,13 +237,14 @@ async fn message_rows(
     transaction: &mut Tx<'_>,
     conversation_id: Uuid,
 ) -> Result<Vec<MessageRow>, sqlx::Error> {
-    let query = format!(
-        "SELECT m.id, m.external_id, m.parent_message_id, m.role, m.model_slug, {created}
+    let query = concat!(
+        "SELECT m.id, m.external_id, m.parent_message_id, m.role, m.model_slug, ",
+        pg_instant_sql!("m.created_at"),
+        "
          FROM chatgpt_archive.messages m WHERE m.conversation_id = $1
-         ORDER BY m.source_ordinal NULLS LAST, m.created_at NULLS LAST, m.external_id, m.id",
-        created = pg_instant_sql("m.created_at"),
+         ORDER BY m.source_ordinal NULLS LAST, m.created_at NULLS LAST, m.external_id, m.id"
     );
-    let rows: Vec<MessageHeader> = sqlx::query_as(&query)
+    let rows: Vec<MessageHeader> = sqlx::query_as(query)
         .bind(conversation_id)
         .fetch_all(&mut **transaction)
         .await?;

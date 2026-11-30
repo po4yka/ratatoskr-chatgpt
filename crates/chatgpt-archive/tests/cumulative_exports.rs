@@ -92,7 +92,7 @@ impl Account {
         drain(&self.worker).await;
     }
 
-    async fn count(&self, query: &str) -> i64 {
+    async fn count(&self, query: &'static str) -> i64 {
         sqlx::query_scalar(query)
             .fetch_one(self.database.pool())
             .await

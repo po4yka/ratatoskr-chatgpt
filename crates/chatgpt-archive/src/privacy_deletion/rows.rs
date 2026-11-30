@@ -266,20 +266,35 @@ async fn repoint_surviving_provenance(
     transaction: &mut Tx<'_>,
     exports: &[Uuid],
 ) -> Result<(), sqlx::Error> {
-    for (table, kind) in [("projects", "project"), ("conversations", "conversation")] {
-        let statement = format!(
-            "UPDATE chatgpt_archive.{table} t SET
+    // One statement per (table, entity kind) pair, spelled out as a literal so the SQL text is
+    // fixed at compile time.
+    macro_rules! repoint {
+        ($table:literal, $kind:literal) => {
+            concat!(
+                "UPDATE chatgpt_archive.",
+                $table,
+                " t SET
                first_seen_export = (SELECT o.export_id
                   FROM chatgpt_archive.export_entity_observations o
-                  WHERE o.entity_kind = '{kind}' AND o.entity_id = t.id
+                  WHERE o.entity_kind = '",
+                $kind,
+                "' AND o.entity_id = t.id
                     AND NOT (o.export_id = ANY($1)) ORDER BY o.export_id LIMIT 1),
                last_seen_export = (SELECT o.export_id
                   FROM chatgpt_archive.export_entity_observations o
-                  WHERE o.entity_kind = '{kind}' AND o.entity_id = t.id
+                  WHERE o.entity_kind = '",
+                $kind,
+                "' AND o.entity_id = t.id
                     AND NOT (o.export_id = ANY($1)) ORDER BY o.export_id DESC LIMIT 1)
              WHERE t.first_seen_export = ANY($1) OR t.last_seen_export = ANY($1)"
-        );
-        sqlx::query(&statement)
+            )
+        };
+    }
+    for statement in [
+        repoint!("projects", "project"),
+        repoint!("conversations", "conversation"),
+    ] {
+        sqlx::query(statement)
             .bind(exports)
             .execute(&mut **transaction)
             .await?;
@@ -482,7 +497,7 @@ async fn delete_uuid_category(
     transaction: &mut Tx<'_>,
     request_id: Uuid,
     category: &str,
-    query: &str,
+    query: &'static str,
 ) -> Result<(), PrivacyDeletionError> {
     let ids = item_ids(transaction, request_id, category, "remove").await?;
     sqlx::query(query)
@@ -542,7 +557,7 @@ async fn delete_i64_category(
     transaction: &mut Tx<'_>,
     request_id: Uuid,
     category: &str,
-    query: &str,
+    query: &'static str,
 ) -> Result<(), PrivacyDeletionError> {
     let ids = i64_item_ids(transaction, request_id, category).await?;
     sqlx::query(query)

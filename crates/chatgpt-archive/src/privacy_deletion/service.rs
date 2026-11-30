@@ -739,7 +739,7 @@ async fn source_blob_is_shared(
 
 async fn uuid_rows(
     transaction: &mut Transaction<'_, Postgres>,
-    query: &str,
+    query: &'static str,
     export_ids: &[Uuid],
 ) -> Result<Vec<Uuid>, sqlx::Error> {
     sqlx::query_scalar(query)
