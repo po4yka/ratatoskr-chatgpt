@@ -58,7 +58,7 @@ futures-core  = "0.3.34"
 futures-util  = { version = "0.3.34", default-features = false, features = ["std"] }
 
 # ---- hashing and identifiers ----
-sha2 = "0.11.2"
+sha2 = "0.11.3"
 hex  = "0.4.3"
 # `v7` because ratatoskr-contracts mints UUIDv7 for internally minted identity, and the database
 # stores the same bytes; schema.sql deliberately carries no id DEFAULT that could produce v4.
