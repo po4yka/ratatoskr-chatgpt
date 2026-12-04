@@ -505,3 +505,76 @@ async fn applying_the_schema_twice_emits_no_already_exists_notice() {
     );
     database.discard().await;
 }
+
+/// The single-`bigint` advisory-lock keys the other Ratatoskr services hold, as surveyed across the
+/// fleet on 2026-12-04. All services share one database, so a service that holds one of these keys
+/// must not stop this one from applying its schema.
+const OTHER_SERVICES_LOCK_KEYS: [i64; 15] = [
+    0x7261_7461_736b_7201,     // platform schema
+    0x7261_7461_736b_7202,     // extractor schema
+    0x7261_7461_736b_7203,     // github schema
+    0x7261_7461_736b_7204,     // knowledge schema
+    0x7261_7461_736b_7205,     // instagram schema
+    0x7261_7461_736b_7206,     // threads schema
+    0x7261_7461_7468_7202,     // threads relation
+    0x7261_7461_636c_6101,     // claude schema
+    0x7261_7461_7465_6c01,     // telegram schema
+    0x7261_7461_7369_7401,     // sites schema
+    0x7261_7461_6e6f_7401,     // notes schema
+    0x7261_7461_7661_7501,     // vault schema
+    0x7261_7461_7661_7504,     // vault mirror lifecycle
+    0x596f_7574_7562_654d,     // extractor media budget
+    6_941_023_317_588_530_517, // x schema
+];
+
+/// Another service that holds its own advisory-lock key does not block this schema application.
+#[tokio::test]
+async fn another_services_advisory_lock_does_not_block_the_schema()
+-> Result<(), Box<dyn std::error::Error>> {
+    let Some(url) = test_url() else {
+        eprintln!("skipping: CHATGPT_TEST_DATABASE_URL is not set");
+        return Ok(());
+    };
+    // A database of its own, so the keys held below cannot slow the other tests of this file.
+    let admin = sqlx::PgPool::connect(&url).await?;
+    let name = format!("lock_keys_{}", Uuid::now_v7().simple());
+    // DDL cannot bind an identifier. `name` is a fixed prefix and a generated UUIDv7 in simple
+    // form, so it holds only `[a-z0-9_]`.
+    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {name}")))
+        .execute(&admin)
+        .await?;
+    let (server, _) = url
+        .rsplit_once('/')
+        .ok_or("the database URL names a database")?;
+    let disposable_url = format!("{server}/{name}");
+
+    // A separate session in the same database holds every other service's key, the way a
+    // neighbour's long `apply_schema` or claim would. Advisory locks are scoped to a database, so
+    // the keys must be held in the one this test applies to.
+    let neighbour = sqlx::postgres::PgPoolOptions::new()
+        .max_connections(1)
+        .connect(&disposable_url)
+        .await?;
+    let mut held = neighbour.acquire().await?;
+    sqlx::query("select pg_advisory_lock(key) from unnest($1::bigint[]) as key")
+        .bind(OTHER_SERVICES_LOCK_KEYS.as_slice())
+        .execute(&mut *held)
+        .await?;
+
+    let database = connected_database(&disposable_url).await?;
+    let applied =
+        tokio::time::timeout(std::time::Duration::from_secs(10), database.apply_schema()).await;
+
+    database.pool().close().await;
+    drop(held);
+    neighbour.close().await;
+    // `name` is the generated name built above; see the note there.
+    sqlx::query(sqlx::AssertSqlSafe(format!(
+        "DROP DATABASE IF EXISTS {name} WITH (FORCE)"
+    )))
+    .execute(&admin)
+    .await?;
+
+    applied.map_err(|_| "apply_schema must not wait on another service's advisory-lock key")??;
+    Ok(())
+}

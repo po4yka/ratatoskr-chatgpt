@@ -13,10 +13,18 @@ use sqlx::postgres::PgPoolOptions;
 
 use crate::config::{Limits, StorageConfig};
 
-/// The advisory-lock key for schema application. One fixed fleet-style
-/// constant: two processes applying concurrently must serialize, and the key
-/// must never collide with another service's lock in a shared cluster.
-const SCHEMA_LOCK_KEY: i64 = 0x7261_7461_736b_7201; // "rataskr" family, archive
+/// The advisory-lock key for schema application: two processes applying
+/// concurrently must serialize.
+///
+/// All services share one database, so this key must differ from every other
+/// service's single-`bigint` advisory-lock key, and nothing in the key itself
+/// guarantees that. The value is the ASCII of `ratacha` followed by `01`, in
+/// the same form as the keys of Vault, Sites, Notes and Telegram. It differs
+/// from every key the fleet held on 2026-12-04; the test
+/// `another_services_advisory_lock_does_not_block_the_schema` holds those keys
+/// and fails if this one matches any of them. A new key in any service must be
+/// checked against that list.
+const SCHEMA_LOCK_KEY: i64 = 0x7261_7461_6368_6101;
 
 /// Schema application failure.
 #[derive(Debug, thiserror::Error)]
