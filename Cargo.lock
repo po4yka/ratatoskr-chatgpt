@@ -1014,9 +1014,9 @@ checksum = "3bd1574e617a9a6c1f8f8181bd7e841e1f20e4277607ef28945765188d6284d4"
 
 [[package]]
 name = "jiff"
-version = "0.2.46"
+version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "175dc66334db3b9ab9985bf8b61cfed50dc16d20964bb47f9e479adcae984a7f"
+checksum = "9d5393684dfd5427b4d4082e58d89fcbf1d7ed781ccb099fa4abd2274a77c2ec"
 dependencies = [
  "jiff-core",
  "jiff-static",
@@ -1030,36 +1030,36 @@ dependencies = [
 
 [[package]]
 name = "jiff-core"
-version = "0.1.8"
+version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "e599b80292e597019b8b3e392de3f4bea2959ddfb8c7dff60e035e9e311a2c1b"
+checksum = "b1f918f02a7e79250969f68b51dd20caaf737427f9d48d66067690338cbce62c"
 dependencies = [
  "log",
 ]
 
 [[package]]
 name = "jiff-static"
-version = "0.2.46"
+version = "1.1.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "c7b1af7547d47354bc438d797e3854601bde8f8d185780c5ba4ab27afa54f1ba"
+checksum = "b59343d353d716f83000dd6cb7aad197cdb44001e4ada78d71f93d4e57bb851b"
 dependencies = [
  "jiff-core",
  "proc-macro2",
  "quote",
- "syn 2.0.119",
+ "syn 3.0.10",
 ]
 
 [[package]]
 name = "jiff-tzdb"
-version = "0.1.10"
+version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "0980fca2cc272465bd60e82397607ba9f33add9e48defd77923301bbd03808f2"
+checksum = "12e71a1b68a875a44a33bb7a1dd84392cb77145a3367a552a3cfe6a4f5cf3afc"
 
 [[package]]
 name = "jiff-tzdb-platform"
-version = "0.1.3"
+version = "1.0.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "875a5a69ac2bab1a891711cf5eccbec1ce0341ea805560dcd90b7a2e925132e8"
+checksum = "dc65b284afcfa8f6cf189c7274c805505314a7ab975c60e1f548bff56525420e"
 dependencies = [
  "jiff-tzdb",
 ]
@@ -1611,7 +1611,7 @@ dependencies = [
 [[package]]
 name = "ratatoskr-ai-archive-contracts"
 version = "0.1.0"
-source = "git+https://github.com/po4yka/ratatoskr-contracts.git?rev=6d0c927a2c21e54f93b2d293c809460d7119320f#6d0c927a2c21e54f93b2d293c809460d7119320f"
+source = "git+https://github.com/po4yka/ratatoskr-contracts.git?rev=a742aed1a60762d87cd07be516c56dd34564e0d2#a742aed1a60762d87cd07be516c56dd34564e0d2"
 dependencies = [
  "hex",
  "ratatoskr-error-contracts",
@@ -1694,7 +1694,7 @@ dependencies = [
 [[package]]
 name = "ratatoskr-error-contracts"
 version = "0.1.0"
-source = "git+https://github.com/po4yka/ratatoskr-contracts.git?rev=6d0c927a2c21e54f93b2d293c809460d7119320f#6d0c927a2c21e54f93b2d293c809460d7119320f"
+source = "git+https://github.com/po4yka/ratatoskr-contracts.git?rev=a742aed1a60762d87cd07be516c56dd34564e0d2#a742aed1a60762d87cd07be516c56dd34564e0d2"
 dependencies = [
  "jiff",
  "ratatoskr-identifiers",
@@ -1709,7 +1709,7 @@ dependencies = [
 [[package]]
 name = "ratatoskr-event-envelope"
 version = "0.1.0"
-source = "git+https://github.com/po4yka/ratatoskr-contracts.git?rev=6d0c927a2c21e54f93b2d293c809460d7119320f#6d0c927a2c21e54f93b2d293c809460d7119320f"
+source = "git+https://github.com/po4yka/ratatoskr-contracts.git?rev=a742aed1a60762d87cd07be516c56dd34564e0d2#a742aed1a60762d87cd07be516c56dd34564e0d2"
 dependencies = [
  "jiff",
  "ratatoskr-identifiers",
@@ -1724,7 +1724,7 @@ dependencies = [
 [[package]]
 name = "ratatoskr-identifiers"
 version = "0.1.0"
-source = "git+https://github.com/po4yka/ratatoskr-contracts.git?rev=6d0c927a2c21e54f93b2d293c809460d7119320f#6d0c927a2c21e54f93b2d293c809460d7119320f"
+source = "git+https://github.com/po4yka/ratatoskr-contracts.git?rev=a742aed1a60762d87cd07be516c56dd34564e0d2#a742aed1a60762d87cd07be516c56dd34564e0d2"
 dependencies = [
  "jiff",
  "regex",
@@ -1738,7 +1738,7 @@ dependencies = [
 [[package]]
 name = "ratatoskr-operation-contracts"
 version = "0.1.0"
-source = "git+https://github.com/po4yka/ratatoskr-contracts.git?rev=6d0c927a2c21e54f93b2d293c809460d7119320f#6d0c927a2c21e54f93b2d293c809460d7119320f"
+source = "git+https://github.com/po4yka/ratatoskr-contracts.git?rev=a742aed1a60762d87cd07be516c56dd34564e0d2#a742aed1a60762d87cd07be516c56dd34564e0d2"
 dependencies = [
  "jiff",
  "ratatoskr-ai-archive-contracts",
@@ -1916,12 +1916,11 @@ checksum = "9d6a5ee0111f29595ffb95fc780133e0761a4482075b081b45b35a75aa526078"
 
 [[package]]
 name = "schemars"
-version = "1.2.2"
+version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "687274d293b6cdc6e73e0fee520bf2049650090d7164f87672d212a3c530cf4a"
+checksum = "ab508826f74a77ca9d5aba6ff19b522583ee3eaf28a19384ff3d0e5835fadf6e"
 dependencies = [
  "dyn-clone",
- "jiff",
  "ref-cast",
  "schemars_derive",
  "serde",
@@ -1931,9 +1930,9 @@ dependencies = [
 
 [[package]]
 name = "schemars_derive"
-version = "1.2.2"
+version = "1.2.3"
 source = "registry+https://github.com/rust-lang/crates.io-index"
-checksum = "d98c67716b46af2f0b8cf752abc930f6f9aecfbf671ecfb531db8a31dbe4e2ba"
+checksum = "e1c3a92094fa7d61aa124645844facb6b554dfc797136d0f5fd1f890e2bffc69"
 dependencies = [
  "proc-macro2",
  "quote",
