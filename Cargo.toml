@@ -24,7 +24,7 @@ ratatoskr-event-envelope       = { git = "https://github.com/po4yka/ratatoskr-co
 
 # ---- async runtime and HTTP ----
 tokio           = { version = "1.54.2", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
-async-nats      = "0.53.0"
+async-nats      = { version = "0.53.0", default-features = false, features = ["server_2_10", "server_2_11", "server_2_12", "server_2_14", "service", "aws-lc-rs", "jetstream", "nkeys", "crypto", "object-store", "kv", "websockets", "nuid"] }
 axum            = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio"] }
 tower           = { version = "0.5.3", features = ["util"] }
 tower-http      = { version = "0.7.1", default-features = false, features = ["catch-panic"] }
@@ -37,7 +37,7 @@ http-body-util  = "0.1.5"
 # ledger to record.
 sqlx = { version = "0.9.1", default-features = false, features = [
     "runtime-tokio",
-    "tls-rustls-ring",
+    "tls-rustls-aws-lc-rs",
     "postgres",
     "uuid",
     "json",
