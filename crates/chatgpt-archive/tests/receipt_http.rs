@@ -504,7 +504,10 @@ async fn platform_archive_receipt_refuses_mismatched_digest_without_storing() {
     let (status, _) = send(&fixture.app, request).await;
 
     assert_eq!(status, StatusCode::BAD_REQUEST);
-    assert!(fixture.repository.exports_snapshot().is_empty());
+    assert_eq!(
+        fixture.repository.exports_snapshot(),
+        [] as [ratatoskr_chatgpt_archive::test_support::FakeExport; 0]
+    );
 }
 
 /// Missing acquisition mode or missing media type answer invalid-request.
@@ -681,7 +684,10 @@ async fn an_unmapped_platform_user_is_forbidden_not_unauthenticated() {
         envelope.message.as_str(),
         "This user is not set up for archive import."
     );
-    assert!(fixture.repository.exports_snapshot().is_empty());
+    assert_eq!(
+        fixture.repository.exports_snapshot(),
+        [] as [ratatoskr_chatgpt_archive::test_support::FakeExport; 0]
+    );
 }
 
 /// A claim that is not a UUID is a malformed claim set, not an unmapped user.

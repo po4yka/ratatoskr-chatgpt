@@ -138,7 +138,6 @@ async fn run_parser_migrate(
 ///
 /// Never reaches a request path: a process whose async runtime cannot be built
 /// cannot even reach configuration loading.
-#[must_use]
 #[allow(
     clippy::expect_used,
     reason = "runtime construction can only fail through an invalid builder; there is no \

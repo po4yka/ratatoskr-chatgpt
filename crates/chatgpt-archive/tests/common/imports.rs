@@ -56,14 +56,12 @@ impl Fixture {
 
     /// An import worker whose mapping names `user` for the account, or no mapping at all.
     pub(crate) fn importer(&self, user: Option<&str>) -> InitialImportWorker {
-        let mapping = user
-            .map(|user| {
-                vec![(
-                    Uuid::parse_str(user).expect("a literal UUID"),
-                    ACCOUNT.to_owned(),
-                )]
-            })
-            .unwrap_or_default();
+        let mapping = user.map_or_default(|user| {
+            vec![(
+                Uuid::parse_str(user).expect("a literal UUID"),
+                ACCOUNT.to_owned(),
+            )]
+        });
         InitialImportWorker::new(
             self.database.pool().clone(),
             self.blobs.clone(),

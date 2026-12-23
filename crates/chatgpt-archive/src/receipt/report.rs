@@ -226,7 +226,10 @@ mod tests {
         let report = report(AiArchiveCompleteness::Complete);
 
         assert_eq!(report.status, OperationStatus::Succeeded);
-        assert!(report.warnings.is_empty());
+        assert_eq!(
+            report.warnings,
+            [] as [ratatoskr_error_contracts::WarningEnvelope; 0]
+        );
         report.validate().expect("a complete import is valid");
     }
 }

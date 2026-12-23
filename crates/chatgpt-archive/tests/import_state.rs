@@ -212,7 +212,10 @@ async fn a_second_upload_of_bytes_that_failed_permanently_is_reported_failed() {
         )
         .await
         .expect("the duplicate binds to the existing export");
-    assert!(reports(&database, second).await.is_empty());
+    assert_eq!(
+        reports(&database, second).await,
+        [] as [serde_json::Value; 0]
+    );
 
     let processed = worker
         .process_pending_once()

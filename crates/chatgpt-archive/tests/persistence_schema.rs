@@ -337,7 +337,10 @@ async fn portable_export_read_model_is_scoped_to_the_requested_tenant()
         "alpha content",
         "the read model must preserve ordered normalized message parts"
     );
-    assert!(state.assets.is_empty());
+    assert_eq!(
+        state.assets,
+        [] as [ratatoskr_chatgpt_archive::portable_export::PortableAsset; 0]
+    );
     Ok(())
 }
 

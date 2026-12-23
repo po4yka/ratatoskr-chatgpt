@@ -8,7 +8,7 @@ members = [
 [workspace.package]
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.97" # equals the pinned toolchain; no MSRV promise we cannot check
+rust-version = "1.100" # equals the pinned toolchain; no MSRV promise we cannot check
 license = "BSD-3-Clause"
 repository = "https://github.com/po4yka/ratatoskr-chatgpt"
 
@@ -16,14 +16,14 @@ repository = "https://github.com/po4yka/ratatoskr-chatgpt"
 ratatoskr-chatgpt-archive = { version = "=0.1.0", path = "crates/chatgpt-archive" }
 
 # ---- shared fleet contracts, pinned to one proven revision ----
-ratatoskr-identifiers          = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "a742aed1a60762d87cd07be516c56dd34564e0d2" }
-ratatoskr-error-contracts      = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "a742aed1a60762d87cd07be516c56dd34564e0d2" }
-ratatoskr-ai-archive-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "a742aed1a60762d87cd07be516c56dd34564e0d2" }
-ratatoskr-operation-contracts  = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "a742aed1a60762d87cd07be516c56dd34564e0d2" }
-ratatoskr-event-envelope       = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "a742aed1a60762d87cd07be516c56dd34564e0d2" }
+ratatoskr-identifiers          = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "f8e3d4d17ef51a0122856d6bd02d486490c984af" }
+ratatoskr-error-contracts      = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "f8e3d4d17ef51a0122856d6bd02d486490c984af" }
+ratatoskr-ai-archive-contracts = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "f8e3d4d17ef51a0122856d6bd02d486490c984af" }
+ratatoskr-operation-contracts  = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "f8e3d4d17ef51a0122856d6bd02d486490c984af" }
+ratatoskr-event-envelope       = { git = "https://github.com/po4yka/ratatoskr-contracts.git", rev = "f8e3d4d17ef51a0122856d6bd02d486490c984af" }
 
 # ---- async runtime and HTTP ----
-tokio           = { version = "1.54.2", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
+tokio           = { version = "1.55.0", features = ["macros", "net", "rt-multi-thread", "signal", "sync", "time"] }
 async-nats      = { version = "0.53.0", default-features = false, features = ["server_2_10", "server_2_11", "server_2_12", "server_2_14", "service", "aws-lc-rs", "jetstream", "nkeys", "crypto", "object-store", "kv", "websockets", "nuid"] }
 axum            = { version = "0.8.9", default-features = false, features = ["http1", "json", "tokio"] }
 tower           = { version = "0.5.3", features = ["util"] }
@@ -62,14 +62,14 @@ sha2 = "0.11.3"
 hex  = "0.4.3"
 # `v7` because ratatoskr-contracts mints UUIDv7 for internally minted identity, and the database
 # stores the same bytes; schema.sql deliberately carries no id DEFAULT that could produce v4.
-uuid = { version = "1.29.3", features = ["v7"] }
+uuid = { version = "1.30.0", features = ["v7"] }
 oem_cp = { version = "2.1.2", default-features = false }
-zip  = { version = "9.9.0", default-features = false, features = ["deflate"] }
+zip  = { version = "9.10.1", default-features = false, features = ["deflate"] }
 
 # ---- serialization and errors ----
 serde      = { version = "1.0.230", features = ["derive"] }
 serde_json = "1.0.157"
-thiserror  = "2.0.21"
+thiserror  = "2.0.22"
 
 # ---- test-only ----
 tempfile = "3.27.0"

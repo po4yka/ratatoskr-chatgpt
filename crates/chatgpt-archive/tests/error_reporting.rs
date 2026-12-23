@@ -40,7 +40,7 @@ async fn rejected_kind_maps_to_envelope() -> Result<(), Box<dyn std::error::Erro
         .get("message")
         .and_then(|message| message.as_str())
         .unwrap_or_default();
-    assert!(!message.is_empty());
+    assert_ne!(message, "");
     Ok(())
 }
 

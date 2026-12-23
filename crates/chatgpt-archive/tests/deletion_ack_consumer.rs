@@ -185,8 +185,7 @@ async fn publish_no_acknowledgement_resend_acknowledgement_stop() {
         second
             .headers
             .get("Nats-Msg-Id")
-            .map(ToString::to_string)
-            .unwrap_or_default()
+            .map_or_default(ToString::to_string)
     );
 
     let envelope = acknowledgement_envelope(&acknowledgement(event_id, OWNER, "applied"));

@@ -603,14 +603,12 @@ fn project_markdown(project: &PortableProject, provenance: &PortableProvenance) 
         .payload
         .get("description")
         .and_then(Value::as_str)
-        .map(|description| format!("\n## Description\n\n{description}\n"))
-        .unwrap_or_default();
+        .map_or_default(|description| format!("\n## Description\n\n{description}\n"));
     let instructions = project
         .payload
         .get("instructions")
         .and_then(Value::as_str)
-        .map(|instructions| format!("\n## Instructions\n\n{instructions}\n"))
-        .unwrap_or_default();
+        .map_or_default(|instructions| format!("\n## Instructions\n\n{instructions}\n"));
     format!(
         "{}# {}\n\n`project_id`: `{}`\n",
         provenance_header(provenance),

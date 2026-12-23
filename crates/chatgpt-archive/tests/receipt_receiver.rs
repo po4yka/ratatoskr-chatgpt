@@ -299,7 +299,10 @@ async fn declared_length_over_cap_is_refused_before_reading() {
         .expect("run")
         .1;
     assert_eq!(run.state, ImportState::Failed);
-    assert!(fixture.repository.exports_snapshot().is_empty());
+    assert_eq!(
+        fixture.repository.exports_snapshot(),
+        [] as [ratatoskr_chatgpt_archive::test_support::FakeExport; 0]
+    );
 }
 
 /// A size bomb that never declares its size stops at the cap within one
@@ -327,8 +330,14 @@ async fn streamed_overrun_aborts_at_cap_and_fails_run_durably() {
         "consumption must stop near the cap, pulled {}",
         pulled.load(Ordering::SeqCst)
     );
-    assert!(fixture.repository.exports_snapshot().is_empty());
-    assert!(fixture.repository.publishes().is_empty());
+    assert_eq!(
+        fixture.repository.exports_snapshot(),
+        [] as [ratatoskr_chatgpt_archive::test_support::FakeExport; 0]
+    );
+    assert_eq!(
+        fixture.repository.publishes(),
+        [] as [(uuid::Uuid, String, String, u64); 0]
+    );
     let run = fixture
         .repository
         .runs_snapshot()
@@ -357,8 +366,14 @@ async fn truncated_stream_publishes_nothing_but_fails_run_durably() {
         .await
         .expect_err("a truncated stream cannot complete");
     assert!(matches!(error, ReceiptError::StreamFailed(_)));
-    assert!(fixture.repository.exports_snapshot().is_empty());
-    assert!(fixture.repository.publishes().is_empty());
+    assert_eq!(
+        fixture.repository.exports_snapshot(),
+        [] as [ratatoskr_chatgpt_archive::test_support::FakeExport; 0]
+    );
+    assert_eq!(
+        fixture.repository.publishes(),
+        [] as [(uuid::Uuid, String, String, u64); 0]
+    );
     let run = fixture
         .repository
         .runs_snapshot()
@@ -541,7 +556,10 @@ async fn missing_staging_fails_the_run_durably() {
         fixture.repository.run(run_id).expect("run").state,
         ImportState::Failed
     );
-    assert!(fixture.repository.publishes().is_empty());
+    assert_eq!(
+        fixture.repository.publishes(),
+        [] as [(uuid::Uuid, String, String, u64); 0]
+    );
 }
 
 /// Resuming a run already at a terminal state changes nothing.

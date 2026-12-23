@@ -154,8 +154,7 @@ mod reqwestless {
             .map_err(|error| format!("status parse: {error} from {text:?}"))?;
         let response_body = text
             .split_once("\r\n\r\n")
-            .map(|(_, body)| body.to_owned())
-            .unwrap_or_default();
+            .map_or_default(|(_, body)| body.to_owned());
         Ok(Status {
             code,
             body: response_body,

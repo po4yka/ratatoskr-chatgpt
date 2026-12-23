@@ -18,7 +18,7 @@ path = "src/main.rs"
 [dependencies]
 axum.workspace = true
 metrics.workspace = true
-ratatoskr-chatgpt-archive = { path = "../../crates/chatgpt-archive" }
+ratatoskr-chatgpt-archive.workspace = true
 secrecy.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -34,7 +34,7 @@ http-body-util.workspace = true
 metrics.workspace = true
 metrics-exporter-prometheus.workspace = true
 ratatoskr-ai-archive-contracts.workspace = true
-ratatoskr-chatgpt-archive = { path = "../../crates/chatgpt-archive", features = ["test-support"] }
+ratatoskr-chatgpt-archive = { workspace = true, features = ["test-support"] }
 nkeys.workspace = true
 ratatoskr-error-contracts.workspace = true
 ratatoskr-event-envelope.workspace = true
