@@ -1,13 +1,12 @@
 # Developing Ratatoskr ChatGPT Archive
 
-> Status: Proposed  
-> Last reviewed: 2026-08-20
+> Status: Implemented for the synthetic export schema. Last reviewed: 2026-12-23.
 
 The importer, parser registry, schema, storage, privacy deletion, reparse and portable exporter are implemented and tested against synthetic exports; the Compliance adapter and a parser for a real ChatGPT export are planned and not implemented.
 
-## Intended toolchain
+## Toolchain
 
-Rust/Tokio, safe ZIP/archive handling, streaming SHA-256, SQLx/PostgreSQL, content-addressed BlobStore, Serde/JSON Schema, NATS, fixture-driven parsers, tracing, and testcontainers.
+Rust pinned by `rust-toolchain.toml`, Tokio, Axum, SQLx/PostgreSQL without the migrate feature, NATS JetStream, Serde, tracing, safe ZIP handling, and a local content-addressed BlobStore. Tests use the PostgreSQL and NATS of `compose.yaml`.
 
 ## Code size limits
 
@@ -17,8 +16,8 @@ Rust/Tokio, safe ZIP/archive handling, streaming SHA-256, SQLx/PostgreSQL, conte
 
 ## Current validation
 
-The docs-only OpenSpec checks and the Rust product gate both run. The full local
-equivalent of CI is:
+CI is the OpenSpec checks below plus the Rust gate and `cargo deny check` in the next section. The
+OpenSpec checks are:
 
 ```bash
 git diff --check
@@ -82,7 +81,7 @@ The test seam is `PublishProbe` (`receipt/probe.rs`), modelled on `privacy_delet
 4. Reconcile projects, conversation graphs, revisions, files, Canvas/assets without overwriting history.
 5. Test limits, traversal, duplicates, partial assets, interruption, privacy deletion, and portable export.
 
-The first scaffold PR must document exact commands. Default tests use synthetic export fixtures and never ChatGPT login/session cookies or personal exports.
+Default tests use synthetic export fixtures and never ChatGPT login/session cookies or personal exports.
 
 ## What a clone needs before you plan a change
 

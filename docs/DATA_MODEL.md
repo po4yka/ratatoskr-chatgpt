@@ -1,14 +1,18 @@
 # ChatGPT archive data model
 
-## Planned owned schema: `chatgpt_archive.*`
+## Owned schema: `chatgpt_archive.*`
 
-- `accounts`, acquisition connections and optional encrypted Compliance credentials.
-- `exports`: archive hash/blob, acquisition, received/imported time, detected schema, parser, completeness.
-- `import_runs`, staged record summaries, warnings, unknown records/blob refs.
-- `projects`, project revisions, instructions, sources/references, memberships where available.
-- `conversations`, branches, messages, message revisions, content parts, citations/tool records.
-- `assets`, file/media metadata, blob refs, Canvas/generation relations.
-- snapshot observations, upstream/access states, portable exports, outbox/inbox.
+`schema.sql` is the definition. Its tables, by purpose:
+
+- identity and intake: `accounts`, `exports`, `import_runs`, `platform_operation_imports`;
+- the archive: `projects`, `conversations`, `messages`, `message_relations`, `content_parts`, `assets`;
+- evidence and history: `raw_records`, `revisions`, `export_entity_observations`, `entity_versions`,
+  `extracted_artifacts`, `completeness_reports`, `tombstones`;
+- delivery: `outbox_events`, `announced_subjects`, `inbox_events`;
+- operator work: `privacy_deletion_requests`, `privacy_deletion_items`, `privacy_deletion_audits`,
+  `reparse_runs`, `parser_migration_reports`.
+
+A Compliance adapter would add its cursors and encrypted credentials. No such table exists today.
 
 ## Constraints
 

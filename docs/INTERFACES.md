@@ -10,11 +10,10 @@ Export received/imported/partial/failed, project/conversation/asset upsert, snap
 
 ## Internal boundaries
 
-- `ArchiveInspector`: hash, limits, file inventory, provider/schema detection.
+- `ArchiveInspector` and `ArchiveExtractor`: limits, file inventory, isolated extraction, structure signals.
 - `ParserRegistry`: schema/acquisition -> versioned parser.
-- `StagingImporter`: isolated extraction and typed/unknown records.
-- `Reconciler`: stable identities, graphs, revisions, assets, snapshot evidence.
-- `PortableExporter`: deterministic manifest plus JSON/Markdown/assets.
-- optional Compliance adapter with independent cursor/auth policy.
+- `ArchiveReconciler`: stable identities, graphs, revisions, assets, snapshot evidence. The importer does not call it yet.
+- `PortableArchiveExporter`: deterministic manifest plus JSON/Markdown/assets.
+- planned Compliance adapter with independent cursor/auth policy.
 
 Errors distinguish invalid/unsupported archive, limits, parser/relationship/asset incompleteness, storage, privacy, and Compliance auth/transient failures without exposing content.

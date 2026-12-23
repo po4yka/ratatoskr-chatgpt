@@ -1,6 +1,12 @@
 # Ratatoskr ChatGPT Archive Architecture
 
-> Status: target architecture. This repository is in architecture bootstrap. Export formats and enterprise APIs are external contracts and must be handled through versioned adapters and real fixtures.
+> Status: target architecture. The service exists for a synthetic export schema; the README section
+> Project status says what works today. These lists are the early target and differ from the tree: the
+> crates in section 3, the tables in section 4, the mode names in section 5, the import states in
+> section 9, the portable layout in section 19, the message names in section 21 and the metric names in
+> section 26. For the current names read `schema.sql`, `DATA_MODEL.md` and the README. Export formats
+> and enterprise APIs are external contracts and must be handled through versioned adapters and real
+> fixtures.
 
 ## 1. Purpose
 
@@ -595,7 +601,7 @@ chatgpt.completeness.reported.v1
 chatgpt.portable_export.completed.v1
 ```
 
-Events reference blobs and records; they do not embed full private conversations or exports.
+Events reference blobs and records and do not embed a raw export. A conversation fact does carry the message text, because Knowledge indexes it, so a deletion also asks Edge to erase the published copies.
 
 ## 22. Persistence and transactions
 
@@ -792,7 +798,7 @@ Legacy ChatGPT captures/imports are migrated with `LegacyImport` provenance.
 11. Completeness is evidence-based and explicit.
 12. Knowledge indexing does not own archive authority.
 13. Provider credentials remain in the optional compliance adapter.
-14. Events contain references, not private conversation bodies.
+14. Events never contain a raw export. Conversation text travels only in the contract's conversation facts.
 15. Delivery is at-least-once and handlers are idempotent.
 16. Portable exports are readable backups, not claimed provider imports.
 

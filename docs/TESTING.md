@@ -4,15 +4,16 @@ Maintain synthetic fixtures for multiple observed schema versions and cases: no 
 
 Required tests:
 
-- Streaming hash/idempotent duplicate intake and crash recovery.
-- Archive traversal/count/size/decompression/MIME limits.
+- Streaming hash/idempotent duplicate intake, import-state idempotency and crash recovery.
+- Archive traversal/symlink/count/size/decompression/MIME limits.
 - Schema detection/parser selection and forward-compatible unknown preservation.
-- Conversation graph, revisions, project/source/asset reconciliation.
-- Completeness counts/status/warnings and missing-data-not-deletion semantics.
+- Conversation graph (branches, edits, regenerated answers, cycles, orphans, duplicates), revisions, project/source/instruction/asset reconciliation.
+- Heterogeneous content parts, asset hashing and missing references.
+- Completeness counts/status/warnings and missing-data-not-deletion semantics, and explicit tombstones.
 - Portable export deterministic manifest and safe paths.
 - Privacy deletion, authorization, schema initialization, outbox/inbox replay, redacted telemetry.
-- Optional Compliance cursor/redelivery/auth tests with fakes.
-- Planned workspace Export Agent -> ChatGPT -> Knowledge flow.
+- Compliance cursor/redelivery/retention-window/auth tests with fakes, when an adapter exists.
+- Workspace flows F1, F2 and F6 (`integration/native` in `ratatoskr-workspace`) for the path from Edge through this service to Knowledge.
 
 Real personal exports are never committed; sanitized fixtures require explicit review.
 The complete owner-only discovery, minimization, comparison, review, admission, blessing, and

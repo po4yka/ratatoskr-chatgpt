@@ -2,7 +2,7 @@
 
 `ratatoskr-chatgpt` is the ChatGPT archive bounded context for Ratatoskr. It preserves official ChatGPT data exports as immutable evidence, normalizes projects and conversation graphs, archives referenced assets, and publishes searchable local projections without depending on a live ChatGPT browser session.
 
-> **Status:** implemented and tested against synthetic fixtures: the loopback Platform receipt and the tenant-token receipt (streamed, hashed, immutable raw storage), hostile-input inspection, restart-safe import runs with Platform operation correlation and terminal reports (including a duplicate of a failed import), the synthetic conversations parser with project, Canvas and verified `assets.json` evidence, persisted completeness reports (an export with conversations only is complete), projection of each persisted import into the `ai_archive.*` contract facts that a transactional outbox publishes to JetStream under the service's NATS identity and inbox prefix, archive-, conversation- and tenant-scoped privacy deletion with tombstones owned by the Platform user and a re-announcement of the records a retained archive still holds, exact-version reparse, parser-migration reports, portable export and read-only fixture admission. The synthetic parser is not support for a real ChatGPT export: the documented owner-authorized fixture process and an admitted compiled-parser golden are required before a provider schema can be claimed. `ArchiveReconciler` is a tested library boundary that the importer does not call, so a cumulative reconciliation across snapshots is not persisted or published. Planned and not implemented: real-export parser support and Compliance adapters. The workspace pins this repository (`repos/ai-archive/chatgpt`) and its harness checks the port allocation, the bus ACL, the durables and the Edge upstreams; the cross-service native smoke has not been run against this snapshot.
+> **Status:** implemented and tested against synthetic fixtures: the loopback Platform receipt and the tenant-token receipt (streamed, hashed, immutable raw storage), hostile-input inspection, restart-safe import runs with Platform operation correlation and terminal reports (including a duplicate of a failed import), the synthetic conversations parser with project, Canvas and verified `assets.json` evidence, persisted completeness reports (an export with conversations only is complete), projection of each persisted import into the `ai_archive.*` contract facts that a transactional outbox publishes to JetStream under the service's NATS identity and inbox prefix, archive-, conversation- and tenant-scoped privacy deletion with tombstones owned by the Platform user and a re-announcement of the records a retained archive still holds, exact-version reparse, parser-migration reports, portable export and read-only fixture admission. The synthetic parser is not support for a real ChatGPT export: the documented owner-authorized fixture process and an admitted compiled-parser golden are required before a provider schema can be claimed. `ArchiveReconciler` is a tested library boundary that the importer does not call, so a cumulative reconciliation across snapshots is not persisted or published. Planned and not implemented: real-export parser support and Compliance adapters. [Workspace integration](#workspace-integration) says what cross-service evidence exists.
 
 > [!IMPORTANT]
 > **Ratatoskr is in development.** No database holds data that has to survive a schema change.
@@ -90,11 +90,11 @@ It does not call GPT models, store ChatGPT passwords or cookies, automate the co
 ## Acquisition modes
 
 ```rust
-pub enum ChatGptAcquisition {
+pub enum AcquisitionMode {
     ConsumerExport,
     EduExport,
     ComplianceLog,
-    ManualConversationCapture,
+    ManualCapture,
     LegacyImport,
 }
 ```
@@ -116,7 +116,7 @@ This is a periodic local backup, not a continuous upstream replica.
 
 ### Enterprise and Edu
 
-A separately configured adapter may consume available Compliance logs or organization exports. Continuous log ingestion and periodic full exports are complementary:
+No adapter exists yet. A separately configured adapter may consume available Compliance logs or organization exports. Continuous log ingestion and periodic full exports are complementary:
 
 - Compliance events provide incremental activity within provider retention limits.
 - Full organization exports reconcile structure and assets.
@@ -127,40 +127,18 @@ A separately configured adapter may consume available Compliance logs or organiz
 The original provider archive is always stored before normalization:
 
 ```text
-/raw/chatgpt/YYYY/MM/<sha256>.zip
+<blob root>/sha256/<first 2 hex digits>/<remaining 62 hex digits>
 ```
 
 The raw ZIP, detected schema, parser version, import warnings, and resulting normalized records form one immutable `ProviderExport` snapshot.
 
 Normalization never replaces the provider evidence. Parser upgrades can replay old exports from the preserved archive without requesting the data again.
 
-## Planned data model
+## Data model
 
-The service will own a `chatgpt_archive.*` PostgreSQL schema when persistence is implemented:
+The service owns the `chatgpt_archive` PostgreSQL schema and creates it from `schema.sql` at startup. That file is the only definition of the tables; `docs/DATA_MODEL.md` groups them by purpose. No table for Compliance cursors exists, because no Compliance adapter exists.
 
-```text
-chatgpt_accounts
-chatgpt_exports
-chatgpt_import_runs
-chatgpt_projects
-chatgpt_project_revisions
-chatgpt_project_sources
-chatgpt_conversations
-chatgpt_conversation_revisions
-chatgpt_messages
-chatgpt_message_revisions
-chatgpt_content_parts
-chatgpt_attachments
-chatgpt_artifacts
-chatgpt_citations
-chatgpt_raw_records
-chatgpt_completeness_reports
-chatgpt_tombstones
-outbox_events
-inbox_events
-```
-
-Large archives, attachments, generated assets, Canvas payloads, raw JSON, and portable exports use the content-addressed BlobStore.
+Large archives and extracted assets use the content-addressed BlobStore, and a row refers to them by `BlobRef`.
 
 ## Projects
 
@@ -278,7 +256,7 @@ pub enum ContentPart {
 5. Detect ChatGPT export schema
 6. Extract in an isolated temporary directory
 7. Preserve original manifests and JSON
-8. Parse into staging tables
+8. Parse with the selected versioned parser
 9. Validate graph and project relationships
 10. Store attachments by content hash
 11. Reconcile immutable revisions
@@ -341,7 +319,7 @@ Unknown record variants:            4
 Completeness: STRUCTURALLY_PARTIAL
 ```
 
-Planned statuses:
+`schema.sql` allows six statuses. The importer writes only `complete` and `structurally_partial` today:
 
 ```rust
 pub enum ExportCompleteness {
@@ -358,21 +336,13 @@ pub enum ExportCompleteness {
 
 ## Portable local representation
 
-Ratatoskr can generate a provider-independent archive without discarding the raw export:
+The `portable-export` command writes one deterministic ZIP for an account, with optional project and time filters, and leaves the raw export in place:
 
 ```text
-project-name/
-├── project.json
-├── README.md
-├── instructions.md
-├── conversations/
-│   ├── chat-001.md
-│   ├── chat-001.json
-│   └── ...
-├── sources/
-├── canvas/
-├── attachments/
-└── manifest.json
+projects/<id>.json, projects/<id>.md
+conversations/<id>.json, conversations/<id>.md
+assets/<id>
+manifest.json
 ```
 
 The portable representation is designed for local reading, versioning, migration, and recovery even when Ratatoskr is unavailable.
@@ -411,23 +381,9 @@ Blob erasure and blob registration share one lock protocol, because the blob sto
 
 ## Commands and events
 
-Expected contracts include:
+The service publishes the nine `evt.` subjects and the one `cmd.` subject that `deploy/nats/identity.conf` allows: the operation report, the eight `ai_archive.*` facts and `platform.stream_erasure.requested.v1`. It consumes `knowledge.deletion.acknowledged.v1`. An import starts from the Platform receipt, not from a bus command, and no Compliance command or event exists.
 
-```text
-chatgpt.export.ingest_requested.v1
-chatgpt.export.ingested.v1
-chatgpt.export.partial.v1
-chatgpt.project.upserted.v1
-chatgpt.conversation.upserted.v1
-chatgpt.asset.stored.v1
-chatgpt.snapshot.completed.v1
-chatgpt.compliance.sync_requested.v1
-chatgpt.compliance.cursor_advanced.v1
-ai_archive.project.changed.v1
-ai_archive.conversation.changed.v1
-```
-
-Import and event handlers are idempotent. The archive SHA-256 prevents duplicate provider exports; record identities and revisions prevent duplicate normalized rows.
+Import and event handlers are idempotent. The archive SHA-256 prevents duplicate provider exports for one account; record identities and revisions prevent duplicate normalized rows.
 
 ## Security and privacy invariants
 
@@ -445,21 +401,22 @@ Receipt authentication today is a configured bearer-token map (`RATATOSKR__RECEI
 
 ## Observability
 
-Core metrics include:
+The operator listener exports these metrics:
 
 ```text
-chatgpt_export_import_duration
-chatgpt_export_bytes
-chatgpt_projects_imported
-chatgpt_conversations_imported
-chatgpt_messages_imported
-chatgpt_missing_assets
-chatgpt_unknown_record_variants
-chatgpt_completeness_status
-chatgpt_import_failures
-chatgpt_compliance_cursor_age
-chatgpt_snapshot_age
+chatgpt_archive_receipts_total
+chatgpt_archive_receipt_bytes
+chatgpt_archive_import_passes_total
+chatgpt_archive_operation_report_publications_total
+chatgpt_archive_outbox_skipped_total
+chatgpt_archive_outbox_mark_lost_total
+chatgpt_archive_outbox_undeliverable_total
+chatgpt_archive_tombstone_refused_total
+chatgpt_archive_unacknowledged_tombstones
+chatgpt_archive_oldest_unacknowledged_tombstone_age_seconds
 ```
+
+Counts of projects, conversations, messages, missing assets and unknown variants are in the persisted completeness report, not in a metric.
 
 Every import records archive hash, acquisition method, detected schema, parser version, counts, warnings, completeness, and operation correlation.
 
@@ -489,8 +446,8 @@ Every import records archive hash, acquisition method, detected schema, parser v
 
 ## Workspace integration
 
-`ratatoskr-workspace` pins this repository at `repos/ai-archive/chatgpt` together with the compatible AI-archive contracts and the Edge, Platform and Knowledge commits, and its harness checks the receipt port, the bus ACL, the event durables and the Edge upstream for this service. `deploy/nats/identity.conf` is this service's copy of its stanza of the deployed ACL. No integration profile of the workspace runs this service yet, and no cross-service smoke evidence exists for it. Real user exports used as fixtures must be sanitized or kept in protected test storage; public CI will use synthetic archives.
+`ratatoskr-workspace` pins this repository at `repos/ai-archive/chatgpt` together with the compatible AI-archive contracts and the Edge, Platform and Knowledge commits, and its harness checks the receipt port, the bus ACL, the event durables and the Edge upstream for this service. `deploy/nats/identity.conf` is this service's copy of its stanza of the deployed ACL. The native flows of `ratatoskr-workspace` (`integration/native/README.md`) run this service against the real Edge, Platform and Knowledge binaries with synthetic archives: F1 covers the upload, F2 the Knowledge ingestion, and F6 the privacy deletion. That file records each run and the revisions it used. The composed `export-agent-product` profile also names this service, but `integration/evidence/XPA-020.md` records no run of it. Real user exports used as fixtures must be sanitized or kept in protected test storage; public CI uses synthetic archives.
 
 ## Project status
 
-The service runs end to end for the documented synthetic export schema: receipt, inspection, import, reconciliation evidence, completeness reports, contract facts, privacy deletion, reparse, parser migration and portable export all exist and are tested. What does not exist is a parser for a real ChatGPT export, an Enterprise or Edu Compliance connector, and cross-service evidence from the workspace.
+The service runs end to end for the documented synthetic export schema: receipt, inspection, import, reconciliation evidence, completeness reports, contract facts, privacy deletion, reparse, parser migration and portable export all exist and are tested. What does not exist is a parser for a real ChatGPT export, and an Enterprise or Edu Compliance connector.
