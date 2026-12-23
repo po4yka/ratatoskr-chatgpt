@@ -3,8 +3,8 @@
 //! The facade owns the CONTRACT — digest, reference, immutability,
 //! verify-on-read — and delegates byte placement to a [`BlobBackend`] seam, so
 //! a remote object-store backend can arrive later without changing callers or
-//! the reference format. This capability cites the stored-bytes contract
-//! `blob-references` in the `ratatoskr-workspace` store: each service writes
+//! the reference format. The stored-bytes contract is
+//! `docs/specs/blob-references.md` of `ratatoskr-workspace`: each service writes
 //! its own blobs under content-addressed paths on its own durable device.
 //!
 //! Layout of the local backend (an implementation detail no caller may depend

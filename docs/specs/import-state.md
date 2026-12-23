@@ -1,0 +1,44 @@
+# Import state
+
+The durable states of one import run, from the first received byte to the result. The state survives a restart and never moves backwards.
+
+## States
+
+| State | Meaning | Next |
+|---|---|---|
+| `received` | the run exists, and the bytes stream to staging | `hashed`, `failed` |
+| `hashed` | the digest and length are recorded | `stored`, `duplicate`, `failed` |
+| `stored` | the raw bytes and the export row exist | `inspected`, `failed` |
+| `inspected`, `parsed` | the next stage of the import | the following stage, `failed` |
+| `reconciled` | the last stage before the result | `completed`, `partial`, `failed` |
+| `completed`, `partial`, `failed`, `duplicate`, `quarantined` | terminal | none |
+
+- The transition rules refuse a skipped stage and any move from a terminal state. `quarantined` is reserved for exclusion by a safety policy, and nothing sets it today.
+- A change is a guarded update: it names the state it expects. When two commands race, one succeeds. The other is refused as a conflict and changes nothing.
+- The finish time is set only when the run enters a terminal state.
+- A `duplicate` run names the existing export, and there is no second export row.
+- The import worker writes its whole result in one transaction and moves the run from `stored` directly to `completed` or `partial`. It never writes `inspected`, `parsed` or `reconciled`. A crash before the commit leaves the run at `stored`.
+
+Tests: `crates/chatgpt-archive/tests/import_state.rs`.
+
+## Resuming an interrupted receipt
+
+At start the service resumes the runs at `received` and `hashed`, oldest first, from their staging files. The client sends nothing again.
+
+- `received`: the staging file is hashed again to reach `hashed`.
+- `hashed`: the staging file must match the recorded digest and length. The bytes are then published, the export row is created, and the run is `stored`.
+- When the staging file is missing or does not match, the run is `failed` and nothing is published.
+- Resuming a run at a terminal state changes nothing.
+
+Tests: `crates/chatgpt-archive/tests/receipt_receiver.rs`, `crates/chatgpt-archive/tests/receipt_repository_pg.rs`.
+
+## Import worker
+
+- The worker runs while the receipt is mounted. It looks for work every 250 ms and handles one run per pass. A run that was stored before a restart is picked up without a new upload.
+- It verifies the raw blob, inspects it, selects a parser and parses. Then one transaction writes the normalized rows, the completeness report, the final state, the [facts](archive-fact-projection.md) and the [operation report](platform-operation-report.md).
+- The result comes only from what the parser observed. A run without a gap is `completed`, and a run with a gap is `partial`. The [completeness spec](archive-completeness-reporting.md) says what a gap is. Missing or malformed evidence never becomes a successful result.
+- These failures are permanent and make the run `failed`: an unsafe or malformed archive, no parser or several parsers, a parser failure, and a raw blob that is missing or does not verify. Any other error, such as an unavailable store or database, leaves the run for a later pass.
+- A permanent failure logs one WARN with the run id and the class `archive_invalid`, `parse_failed` or `reparse_conflict`. The line never holds an archive path, name or content.
+- When an upload duplicates an export whose import `failed`, the new operation gets the same `failed` report (`chatgpt.archive.invalid`, not retryable) exactly once.
+
+Tests: `services/chatgpt-archive/tests/boot.rs`, `crates/chatgpt-archive/tests/contract_projection.rs`.

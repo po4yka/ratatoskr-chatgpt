@@ -16,17 +16,9 @@ Rust pinned by `rust-toolchain.toml`, Tokio, Axum, SQLx/PostgreSQL without the m
 
 ## Current validation
 
-CI is the OpenSpec checks below plus the Rust gate and `cargo deny check` in the next section. The
-OpenSpec checks are:
-
-```bash
-git diff --check
-openspec validate --all --strict
-openspec validate --archived
-```
-
-`.github/workflows/openspec.yml` runs the two OpenSpec commands in CI. The product gate lives in
-`.github/workflows/ci.yml` beside them; it needs a PostgreSQL for the schema integration tests.
+CI is the Rust gate and `cargo deny check` in the next section. Both live in
+`.github/workflows/ci.yml`, and the gate needs a PostgreSQL for the schema integration tests. Run
+`git diff --check` as well before a commit.
 
 ### Rust — also the CI gate
 
@@ -83,24 +75,14 @@ The test seam is `PublishProbe` (`receipt/probe.rs`), modelled on `privacy_delet
 
 Default tests use synthetic export fixtures and never ChatGPT login/session cookies or personal exports.
 
-## What a clone needs before you plan a change
+## After you clone
 
-A change is planned with OpenSpec, which is a CLI a clone installs for itself. Use the version
-`.github/workflows/openspec.yml` pins, so your terminal and the gate answer the same:
-
-```bash
-npm install --global @fission-ai/openspec@1.10.0
-```
-
-Cross-repository behaviour lives in a store, and registering one is per-machine state that no
-repository can turn on for you — the same kind of step as `git config core.hooksPath .githooks`:
+Turn on the pre-commit hook, which refuses a private key or a credential in a URL. Git cannot turn it on
+for you, so each clone does it once:
 
 ```bash
-git clone git@github.com:po4yka/ratatoskr-workspace.git <path>
-openspec store register <path> --id ratatoskr-workspace
+git config core.hooksPath .githooks
 ```
-
-`openspec doctor` reports whether both are in place.
 
 ## The Rust skills in this repository
 

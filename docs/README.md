@@ -11,5 +11,7 @@
 - `testing/OWNER_FIXTURE_DISCOVERY.md` — owner-authorized private export discovery and safe golden admission.
 - `IMPLEMENTATION_PLAN.md` — ordered archive vertical slices.
 - `adr/README.md` — decision process.
+- `specs/` — how each part behaves today, one file per topic.
+- `plans/` — the plans of open work. The folder exists only while there is one.
 
 Root: `README.md`, `AGENTS.md`, `DEVELOPMENT.md`, `SECURITY.md`.
