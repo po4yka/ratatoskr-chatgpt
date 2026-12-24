@@ -117,6 +117,9 @@ jobs:
       # a second source of truth that goes stale in silence.
       - run: git ls-files -z "*.rs" | xargs -0 -r wc -l | awk '$2 != "total" && $1 > 850 { print; bad = 1 } END { exit bad }'
 
+      # The standard library only, so the runner's own Python is enough.
+      - run: python3 -m unittest discover -s tools/export-shape
+
       # Before the tests, not after: services/chatgpt-archive/tests/boot.rs executes
       # ratatoskr-chatgpt-archive as a child process, and `cargo test` builds the binary of the
       # package under test only — but building everything first keeps the failure order stable on a

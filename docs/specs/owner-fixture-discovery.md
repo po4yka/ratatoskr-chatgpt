@@ -9,6 +9,14 @@ How the shape of a real ChatGPT export can become a parser test without private 
 - The original archive, personal conversations, file names, account ids and embedded assets are never copied into the repository.
 - The export passes the production [intake](safe-archive-intake.md) in private storage first.
 
+## Shape of an export
+
+`tools/export-shape/export_shape.py` describes a ChatGPT or Claude export without its content. The owner runs it on their own computer. Its [README](../../tools/export-shape/README.md) specifies the output, the rules for keys and values, and the limits.
+
+- It writes no value of the export, except the values of a short list of keys that also match a strict pattern. An unknown key and a file name become placeholders.
+- The owner reads the output before sharing it. The output never enters this repository.
+- A shape is no admitted case and makes no provider schema supported.
+
 ## Derived case
 
 - It keeps only the smallest structure that shows the schema variant, and preserves order and unknown variants where they matter.
@@ -39,4 +47,4 @@ A rejected candidate never enters the golden tests. The command compares the two
 - A new incompatible shape starts a new private record. It never widens an existing parser declaration.
 - Golden output is updated by an explicit choice with a review, and never automatically.
 
-Tests: `crates/chatgpt-archive/tests/fixture_admission.rs`, `crates/chatgpt-archive/tests/golden_fixture_contract.rs`, `services/chatgpt-archive/tests/fixture_admit_command.rs`.
+Tests: `crates/chatgpt-archive/tests/fixture_admission.rs`, `crates/chatgpt-archive/tests/golden_fixture_contract.rs`, `services/chatgpt-archive/tests/fixture_admit_command.rs`, `tools/export-shape/test_export_shape.py`.

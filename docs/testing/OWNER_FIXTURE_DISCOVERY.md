@@ -38,6 +38,10 @@ and missing-asset categories in the private evidence record. Do not record conte
 incompatible shape receives a new private discovery record; it is not silently added to an existing
 parser declaration.
 
+[`tools/export-shape`](../../tools/export-shape/README.md) writes the paths, types, counts and formats
+of an export without its content. Its output is evidence for writing a parser. It leaves the private
+workspace only after the owner read it and decided to share it, and it never enters this repository.
+
 ## 3. Minimize and synthesize
 
 Build the smallest JSON case that preserves the decision-relevant structure. Replace every external
