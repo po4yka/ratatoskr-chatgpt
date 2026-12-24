@@ -9,6 +9,7 @@
 - `THREAT_MODEL.md` — archive, parser, privacy, content, and Compliance risks.
 - `TESTING.md` — fixtures, parser, graph, completeness, and security tests.
 - `testing/OWNER_FIXTURE_DISCOVERY.md` — owner-authorized private export discovery and safe golden admission.
+- `../tools/export-shape/README.md` — the script that describes the structure of a real export of ChatGPT or Claude without its content.
 - `IMPLEMENTATION_PLAN.md` — ordered archive vertical slices.
 - `adr/README.md` — decision process.
 - `specs/` — how each part behaves today, one file per topic.

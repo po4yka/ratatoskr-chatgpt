@@ -2,6 +2,9 @@
 target/
 *.rs.bk
 
+# Python bytecode of the tests in tools/
+__pycache__/
+
 # Private fixtures: real ChatGPT exports are never committed
 /fixtures/local/
 

@@ -30,6 +30,12 @@ cargo build --workspace --locked
 cargo test --workspace --locked
 ```
 
+The gate also tests the export shape script, which needs only Python 3.9 or later:
+
+```bash
+python3 -m unittest discover -s tools/export-shape
+```
+
 `cargo deny check` is not in this list: it runs in its own `deny` job in `ci.yml`, separate from
 the gate, so a new RustSec advisory cannot hide a clippy or test failure behind it. It reads
 RustSec advisories, the licence set, duplicate versions and the source policy. Run it locally with
