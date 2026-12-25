@@ -8,7 +8,7 @@
 - the archive: `projects`, `conversations`, `messages`, `message_relations`, `content_parts`, `assets`;
 - evidence and history: `raw_records`, `revisions`, `export_entity_observations`, `entity_versions`,
   `extracted_artifacts`, `completeness_reports`, `tombstones`;
-- delivery: `outbox_events`, `announced_subjects`, `inbox_events`;
+- delivery: `outbox_events`, `announced_subjects`, `inbox`;
 - operator work: `privacy_deletion_requests`, `privacy_deletion_items`, `privacy_deletion_audits`,
   `reparse_runs`, `parser_migration_reports`.
 

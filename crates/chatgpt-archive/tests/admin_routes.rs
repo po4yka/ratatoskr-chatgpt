@@ -42,15 +42,50 @@ async fn live_answers_without_database() -> Result<(), Box<dyn std::error::Error
     Ok(())
 }
 
-/// A failed readiness check flips the status and names the check.
+/// The process is ready only between its start and its shutdown, and each check has its reason.
 #[tokio::test]
-async fn ready_lists_failing_check_by_name() -> Result<(), Box<dyn std::error::Error>> {
-    async fn failing() -> Result<(), String> {
-        Err("database refused".to_owned())
+async fn ready_follows_the_start_and_the_drain() -> Result<(), Box<dyn std::error::Error>> {
+    async fn ready(
+        state: &Arc<RuntimeState>,
+    ) -> Result<(StatusCode, serde_json::Value), Box<dyn std::error::Error>> {
+        let response = admin_router(Arc::clone(state), String::new)
+            .oneshot(Request::get("/health/ready").body(Body::empty())?)
+            .await?;
+        let status = response.status();
+        let body: serde_json::Value = serde_json::from_str(&body_string(response).await?)?;
+        Ok((status, body["checks"].clone()))
     }
 
     let state = Arc::new(RuntimeState::new());
-    state.register_check("database", failing);
+    state.tasks().component("blob_store").ready();
+    let (starting, checks) = ready(&state).await?;
+    assert_eq!(starting, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        checks,
+        serde_json::json!([
+            {"name": "blob_store", "state": "pass"},
+            {"name": "drain", "state": "pass"},
+            {"name": "startup", "state": "fail", "reason": "startup_incomplete"}
+        ])
+    );
+    state.mark_startup_complete();
+    assert_eq!(ready(&state).await?.0, StatusCode::OK);
+    state.begin_draining();
+    let (draining, checks) = ready(&state).await?;
+    assert_eq!(draining, StatusCode::SERVICE_UNAVAILABLE);
+    assert_eq!(
+        checks[1],
+        serde_json::json!({"name": "drain", "state": "fail", "reason": "shutdown_requested"})
+    );
+    Ok(())
+}
+
+/// A failed readiness check flips the status and names the check.
+#[tokio::test]
+async fn ready_lists_failing_check_by_name() -> Result<(), Box<dyn std::error::Error>> {
+    let state = Arc::new(RuntimeState::new());
+    state.mark_startup_complete();
+    state.tasks().component("database").down("unreachable");
     let app = admin_router(state, String::new);
 
     let response = app

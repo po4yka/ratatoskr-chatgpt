@@ -10,7 +10,7 @@ use std::time::Duration;
 
 use ratatoskr_operation_contracts::{DeletionAckOutcome, KnowledgeDeletionAcknowledged};
 use serde::Serialize;
-use sqlx::PgPool;
+use sqlx::{PgExecutor, PgPool};
 
 pub mod consumer;
 
@@ -72,7 +72,7 @@ pub enum AckApplication {
 ///
 /// Returns the database error when the outbox cannot be updated.
 pub async fn acknowledge(
-    pool: &PgPool,
+    executor: impl PgExecutor<'_>,
     acknowledgement: &KnowledgeDeletionAcknowledged,
 ) -> Result<AckApplication, sqlx::Error> {
     let refused = matches!(acknowledgement.outcome, DeletionAckOutcome::Refused);
@@ -87,7 +87,7 @@ pub async fn acknowledge(
     .bind(acknowledgement.owner.to_string())
     .bind(if refused { "refused" } else { "applied" })
     .bind(TOMBSTONE_EVENT_TYPE)
-    .execute(pool)
+    .execute(executor)
     .await?;
     if updated.rows_affected() == 0 {
         return Ok(AckApplication::Unmatched);

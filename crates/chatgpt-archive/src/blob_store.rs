@@ -63,6 +63,9 @@ pub(crate) trait BlobBackend: core::fmt::Debug + Send + Sync {
 
     /// Erases the exact object named by `reference`.
     fn erase(&self, reference: BlobRef) -> BackendFuture<Result<(), BlobStoreError>>;
+
+    /// Writes one small file into the staging folder, removes it and says whether that worked.
+    fn writable_probe(&self) -> BackendFuture<bool>;
 }
 
 /// Blob storage failures.
@@ -103,6 +106,12 @@ impl BlobStore {
         Ok(Self {
             backend: Arc::new(LocalFsBackend::new(root)?),
         })
+    }
+
+    /// Whether the store can take bytes now: it writes one small file into the staging folder and
+    /// removes it.
+    pub async fn writable_probe(&self) -> bool {
+        self.backend.writable_probe().await
     }
 
     /// Stores a byte stream and returns its reference. Identical bytes always
@@ -210,6 +219,21 @@ fn read_failure(error: std::io::Error) -> BlobStoreError {
 }
 
 impl BlobBackend for LocalFsBackend {
+    fn writable_probe(&self) -> BackendFuture<bool> {
+        let staging = self.root.join("staging");
+        Box::pin(async move {
+            let file = staging.join(format!("probe-{}", Uuid::now_v7()));
+            let written = async {
+                tokio::fs::create_dir_all(&staging).await?;
+                tokio::fs::write(&file, b"ratatoskr-chatgpt writability probe").await
+            }
+            .await;
+            // A file that a full disk cut short must go too.
+            let _ = tokio::fs::remove_file(&file).await;
+            written.is_ok()
+        })
+    }
+
     fn receive(
         &self,
         media_type: MediaType,

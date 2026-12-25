@@ -33,10 +33,10 @@ Tests: `crates/chatgpt-archive/tests/stream_sequence.rs`, `crates/chatgpt-archiv
 | Cause | Effect |
 |---|---|
 | the body is over the broker's `max_payload` minus 1 KiB | the row is undeliverable with `last_error = 'payload_too_large'` and is skipped from then on; the pass succeeds and the service stays ready |
-| the broker refuses or does not answer | the row stays pending with a growing delay of up to 300 seconds, and the publisher check fails until a pass succeeds; the row never becomes undeliverable |
-| an event type outside the closed list, or an envelope that does not decode | the row stays unpublished, the pump stops and the service exits with a failure |
+| the broker refuses or does not answer | the row stays pending with a growing delay of up to 300 seconds, and the check `outbox` fails until a later pass publishes, also while the row only waits; the row never becomes undeliverable |
+| an event type outside the closed list, or an envelope that does not decode | the row stays unpublished, the pump stops and starts again after a growing delay of up to 30 seconds; the service goes on and is not ready until the row is repaired |
 
-Tests: `crates/chatgpt-archive/tests/contract_projection.rs`, `services/chatgpt-archive/tests/boot.rs`.
+Tests: `crates/chatgpt-archive/tests/contract_projection.rs`, `services/chatgpt-archive/tests/supervision.rs`.
 
 ## Sending a tombstone again
 
@@ -49,10 +49,11 @@ Tests: `crates/chatgpt-archive/tests/tombstone_resend.rs`.
 
 ## Acknowledgements
 
-- The service reads `evt.knowledge.deletion.acknowledged.v1` through the durable consumer `ratatoskr_chatgpt_deletion_acks` on the stream `ratatoskr_events`. Edge creates that consumer. This service only checks it, every 5 seconds while it is absent or different, and is not ready until it is right.
+- The service reads `evt.knowledge.deletion.acknowledged.v1` through the durable consumer `ratatoskr_chatgpt_deletion_acks` on the stream `ratatoskr_events`. Edge creates that consumer. This service only compares it with its specification, again after a growing delay of up to 30 seconds while it is absent or different, and is not ready until it is right.
 - An acknowledgement matches a row by the event id of the tombstone and the owner. An `applied` one sets `acknowledged_at`.
 - A `refused` one also ends the resending. It logs an ERROR and increases `chatgpt_archive_tombstone_refused_total`.
-- An unknown event id or another owner's row changes nothing, and the message is acknowledged to the broker. A message of another type or producer is terminated. A database failure returns the message to the broker for a later try.
+- An unknown event id or another owner's row changes nothing, and the message is acknowledged to the broker. A message of another type or producer is terminated. After a database failure the message comes again after 2 seconds.
+- Each message is applied in one transaction with its row in `inbox`, whose `outcome` is `applied` (also for a refusal), `skipped` or `rejected`. The same message that comes twice changes nothing. Inbox rows are deleted after 8 days.
 - When Knowledge is down the service stays ready. The gauges `chatgpt_archive_unacknowledged_tombstones` and `chatgpt_archive_oldest_unacknowledged_tombstone_age_seconds` grow.
 
 Tests: `crates/chatgpt-archive/tests/deletion_ack_consumer.rs`, `crates/chatgpt-archive/tests/tombstone_ack.rs`, `crates/chatgpt-archive/tests/tombstone_gauges.rs`, `services/chatgpt-archive/tests/deletion_acks.rs`.

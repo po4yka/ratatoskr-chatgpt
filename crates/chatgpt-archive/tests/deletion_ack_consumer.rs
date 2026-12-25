@@ -19,10 +19,13 @@ use common::broker::PrivateBroker;
 use common::outbox::{OWNER, enqueue_tombstone};
 use ratatoskr_chatgpt_archive::deletion_ack::TombstoneResend;
 use ratatoskr_chatgpt_archive::deletion_ack::consumer::{
-    AckSummary, DURABLE, EVENTS_STREAM, FILTER_SUBJECT, consume_deletion_acks,
+    AckHandler, DURABLE, EVENTS_STREAM, FILTER_SUBJECT, specification,
 };
+use ratatoskr_chatgpt_archive::event_bus;
 use ratatoskr_chatgpt_archive::receipt::ArchiveEventOutbox;
 use ratatoskr_identifiers::EventId;
+use ratatoskr_service_runtime::{Readiness, Supervisor};
+use tokio_util::sync::CancellationToken;
 
 const AFTER: Duration = Duration::from_millis(1_500);
 const CAP: Duration = Duration::from_secs(3);
@@ -92,36 +95,33 @@ impl Edge {
     }
 }
 
-struct Running {
-    stop: tokio::sync::oneshot::Sender<()>,
-    task: tokio::task::JoinHandle<Result<AckSummary, String>>,
-}
-
-fn start_consumer(broker: &PrivateBroker, pool: &sqlx::PgPool) -> Running {
-    let (stop, stopped) = tokio::sync::oneshot::channel::<()>();
-    let (url, seed, pool) = (
-        broker.url(),
-        broker.service_seed_path().to_path_buf(),
-        pool.clone(),
-    );
-    let task = tokio::spawn(async move {
-        consume_deletion_acks(&url, &seed, &pool, async {
-            let _ = stopped.await;
-        })
+/// The consumer as the service runs it: the connection, the durable and the inbox.
+async fn start_consumer(broker: &PrivateBroker, pool: &sqlx::PgPool) -> Supervisor {
+    let client = event_bus::connect(&broker.url(), broker.service_seed_path())
         .await
-        .map_err(|error| error.to_string())
-    });
-    Running { stop, task }
+        .expect("the service identity connects");
+    let processor = event_bus::processor(pool, DURABLE, AckHandler).expect("a plain schema name");
+    let mut tasks = Supervisor::new(Readiness::new(), CancellationToken::new());
+    tasks.spawn_consumer(client, specification(), processor);
+    tasks
 }
 
-impl Running {
-    async fn finish(self) -> AckSummary {
-        let _ = self.stop.send(());
-        self.task
-            .await
-            .expect("the consumer task joins")
-            .expect("the consumer ends on the shutdown request")
-    }
+async fn stop(consumer: Supervisor) {
+    consumer
+        .drain(Duration::from_secs(10))
+        .await
+        .expect("the consumer ends on the shutdown request");
+}
+
+/// The outcomes that the inbox holds, sorted.
+async fn outcomes(pool: &sqlx::PgPool) -> Vec<String> {
+    sqlx::query_scalar(
+        "SELECT outcome FROM chatgpt_archive.inbox WHERE consumer = $1 ORDER BY outcome",
+    )
+    .bind(DURABLE)
+    .fetch_all(pool)
+    .await
+    .expect("the inbox is readable")
 }
 
 async fn wait_until<F, Fut>(what: &str, mut condition: F)
@@ -153,7 +153,7 @@ async fn publish_no_acknowledgement_resend_acknowledgement_stop() {
     let database = common::DisposableDatabase::create().await;
     let event_id = EventId::parse(&enqueue_tombstone(database.pool()).await).expect("an event id");
     let pump = pump(database.pool());
-    let consumer = start_consumer(&broker, database.pool());
+    let consumer = start_consumer(&broker, database.pool()).await;
 
     let published = pump
         .publish_pending_once(&broker.url(), broker.service_seed_path())
@@ -203,8 +203,8 @@ async fn publish_no_acknowledgement_resend_acknowledgement_stop() {
         .await
         .expect("the pass after the acknowledgement");
     assert_eq!(after_ack, 0, "the resend stopped");
-    let summary = consumer.finish().await;
-    assert_eq!(summary.applied, 1);
+    stop(consumer).await;
+    assert_eq!(outcomes(database.pool()).await, ["applied"]);
     let copies = edge
         .stream
         .info()
@@ -230,7 +230,7 @@ async fn a_refused_acknowledgement_stops_the_resend_and_counts() {
         .publish_pending_once(&broker.url(), broker.service_seed_path())
         .await
         .expect("the publish");
-    let consumer = start_consumer(&broker, database.pool());
+    let consumer = start_consumer(&broker, database.pool()).await;
     let before = counter("chatgpt_archive_tombstone_refused_total");
 
     let envelope = acknowledgement_envelope(&acknowledgement(event_id, OWNER, "refused"));
@@ -247,7 +247,8 @@ async fn a_refused_acknowledgement_stops_the_resend_and_counts() {
         (counter("chatgpt_archive_tombstone_refused_total") - before - 1.0).abs() < f64::EPSILON,
         "the refusal is counted once"
     );
-    assert_eq!(consumer.finish().await.refused, 1);
+    stop(consumer).await;
+    assert_eq!(outcomes(database.pool()).await, ["applied"]);
     database.discard().await;
 }
 
@@ -257,7 +258,7 @@ async fn an_unknown_id_is_ignored_and_an_undecodable_message_is_terminated() {
     let edge = provision(&broker).await;
     let database = common::DisposableDatabase::create().await;
     let event_id = EventId::parse(&enqueue_tombstone(database.pool()).await).expect("an event id");
-    let consumer = start_consumer(&broker, database.pool());
+    let consumer = start_consumer(&broker, database.pool()).await;
 
     // An acknowledgement for no row of this service.
     let unknown = acknowledgement_envelope(&acknowledgement(EventId::new_v7(), OWNER, "applied"));
@@ -297,14 +298,11 @@ async fn an_unknown_id_is_ignored_and_an_undecodable_message_is_terminated() {
         !state.acknowledged,
         "a forged acknowledgement from another producer changes nothing"
     );
-    let summary = consumer.finish().await;
+    stop(consumer).await;
     assert_eq!(
-        summary.ignored, 1,
-        "the unknown id is acknowledged and ignored"
-    );
-    assert_eq!(
-        summary.terminated, 2,
-        "the garbage and the forgery are terminated"
+        outcomes(database.pool()).await,
+        ["rejected", "skipped"],
+        "the forgery and the unknown id; bytes without an identity leave no row"
     );
     database.discard().await;
 }

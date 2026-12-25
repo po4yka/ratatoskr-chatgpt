@@ -127,6 +127,24 @@ impl ServiceProcess {
         }
     }
 
+    /// Stops the process as systemd does and returns its exit code, or `None` when it does not end.
+    pub(crate) fn stop(&mut self) -> Option<i32> {
+        let sent = Command::new("kill")
+            .args(["-TERM", &self.child.id().to_string()])
+            .status();
+        if !sent.is_ok_and(|status| status.success()) {
+            return None;
+        }
+        let deadline = Instant::now() + START_LIMIT;
+        while Instant::now() < deadline {
+            if let Ok(Some(status)) = self.child.try_wait() {
+                return status.code();
+            }
+            std::thread::sleep(Duration::from_millis(50));
+        }
+        None
+    }
+
     /// Every standard output line that the service wrote until now.
     pub(crate) fn output(&mut self) -> &[String] {
         self.seen.extend(self.lines.try_iter());

@@ -48,9 +48,16 @@ impl PublishError {
         }
     }
 
+    /// Whether the broker or the mark of a row failed, so that the row still waits. A pass that
+    /// finds nothing due does not end such a failure.
+    #[must_use]
+    pub const fn is_refusal(&self) -> bool {
+        matches!(self, Self::Broker(_) | Self::MarkLost)
+    }
+
     /// Whether retrying the pass can ever succeed. A row this service cannot have
-    /// produced stays wrong until an operator repairs it, so the worker must stop
-    /// instead of retrying forever.
+    /// produced stays wrong until an operator repairs it, so the relay reports
+    /// it and readiness stays withdrawn.
     #[must_use]
     pub const fn is_fatal(&self) -> bool {
         matches!(self, Self::UnknownEventType | Self::InvalidRow)

@@ -23,7 +23,7 @@ Tests: `crates/chatgpt-archive/tests/privacy_deletion_owner.rs`, `services/chatg
 
 ## Plan
 
-Before anything is erased, a deterministic inventory is stored. It lists every affected raw archive, artifact blob, import run, completeness report, raw record, project, conversation, message, relation, content part, asset, revision, inbox and outbox row, tombstone subject and shared blob.
+Before anything is erased, a deterministic inventory is stored. It lists every affected raw archive, artifact blob, import run, completeness report, raw record, project, conversation, message, relation, content part, asset, revision, outbox row, tombstone subject and shared blob.
 
 - An item has a category, an opaque id and an action: `erase`, `remove`, `retain_shared`, `retain_evidenced` or `emit_tombstone`. It never holds message text, a title, a file name, a raw payload or an external account reference.
 - The total of a category equals its number of items. No row or blob in the scope is missing from the inventory.

@@ -41,7 +41,7 @@ The names below stand after `RATATOSKR__`. A key without a default is optional u
 
 - Without a database URL or a staging root the service starts and serves the operator listener. The receipt listener does not exist.
 - Without an event bus URL nothing is published. The publisher always authenticates with the NKey seed and never connects anonymously.
-- The seed file itself is not read at start. When it cannot be read, the outbox rows stay pending and readiness fails at the publisher check, as [health-and-telemetry.md](health-and-telemetry.md) describes. The same happens when the broker refuses the subject, until a later pass succeeds.
+- The seed file itself is not read at start. When it cannot be read, the outbox rows stay pending and readiness fails at the checks `outbox` and `bus`, as [health-and-telemetry.md](health-and-telemetry.md) describes. The same happens when the broker refuses the subject, until a later pass succeeds.
 
 ## Shipped example
 

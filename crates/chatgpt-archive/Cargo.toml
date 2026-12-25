@@ -24,6 +24,7 @@ ratatoskr-ai-archive-contracts.workspace = true
 ratatoskr-event-envelope.workspace = true
 ratatoskr-identifiers.workspace = true
 ratatoskr-operation-contracts.workspace = true
+ratatoskr-service-runtime.workspace = true
 secrecy.workspace = true
 serde.workspace = true
 serde_json.workspace = true
@@ -42,6 +43,7 @@ zip.workspace = true
 test-support = []
 
 [dev-dependencies]
+tokio-util.workspace = true
 nkeys.workspace = true
 sqlx.workspace = true
 http-body-util.workspace = true

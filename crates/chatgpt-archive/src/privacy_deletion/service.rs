@@ -587,18 +587,6 @@ async fn add_delivery_rows(
     inventory: &mut Inventory,
 ) -> Result<(), PrivacyDeletionError> {
     let all_tenant = matches!(scope, PrivacyDeletionScope::Tenant);
-    let inbox: Vec<i64> = sqlx::query_scalar(
-        "SELECT id FROM chatgpt_archive.inbox_events
-         WHERE tenant_id = $1 AND ($2 OR export_id = ANY($3)) ORDER BY id",
-    )
-    .bind(tenant_id)
-    .bind(all_tenant)
-    .bind(export_ids)
-    .fetch_all(&mut **transaction)
-    .await?;
-    for id in inbox {
-        inventory.push("inbox_event", id, DeletionAction::Remove);
-    }
     // An unacknowledged tombstone is the only record that Knowledge must delete what this
     // archive no longer holds, and the pump re-sends it until Knowledge acknowledges it, so no
     // later deletion may take it with the tenant's rows (XR-021 CONTRACTS.md R5-11). An erasure

@@ -22,7 +22,7 @@ const DECLARED: [&str; 15] = [
     "chatgpt_archive.completeness_reports",
     "chatgpt_archive.tombstones",
     "chatgpt_archive.outbox_events",
-    "chatgpt_archive.inbox_events",
+    "chatgpt_archive.inbox",
 ];
 
 fn test_url() -> Option<String> {
@@ -459,7 +459,7 @@ fn column_additions(schema: &str) -> Vec<(usize, String)> {
 /// Sanity check of the scan on the real file before the fix (`git show d994f8b:schema.sql`): it
 /// reports exactly seven statements, at lines 75 (`import_runs.parser_name`), 312, 314, 316 and
 /// 318 (`outbox_events.deduplication_key`, `tenant_id`, `export_id`, `undeliverable_at`) and 343
-/// and 345 (`inbox_events.tenant_id`, `export_id`).
+/// and 345 (`tenant_id` and `export_id` of the inbox of that time).
 #[test]
 fn the_schema_adds_no_column_after_creating_a_table() {
     let schema = include_str!("../../../schema.sql");
