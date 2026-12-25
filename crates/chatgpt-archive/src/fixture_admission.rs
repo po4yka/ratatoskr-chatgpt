@@ -266,11 +266,7 @@ fn inspect_manifest(
     }
     if !matches!(
         manifest.acquisition_mode.as_str(),
-        "consumer_export"
-            | "edu_export"
-            | "compliance_log"
-            | "manual_conversation_capture"
-            | "legacy_import"
+        "consumer_export" | "edu_export" | "compliance_log" | "manual_conversation_capture"
     ) {
         findings.push("acquisition_mode_invalid".to_owned());
     }

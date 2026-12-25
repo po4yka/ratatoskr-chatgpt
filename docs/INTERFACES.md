@@ -2,7 +2,7 @@
 
 ## Inbound
 
-Registered-device/Platform upload completion, import/retry/cancel, portable export, privacy delete, reparse, optional Compliance cursor/pull commands, and operation context.
+Platform upload completion, from a registered device or a browser session, import/retry/cancel, portable export, privacy delete, reparse, optional Compliance cursor/pull commands, and operation context.
 
 The [read routes](specs/read-routes.md) under `/v1/chatgpt`, with which Edge shows a user their conversations, projects and imports.
 
