@@ -22,7 +22,7 @@ use super::service::{
 };
 use crate::announced_subjects::{self, SubjectKind};
 use crate::contract_projection::{
-    Deletion, Survivors, find_survivors as find_survivors_in, reannounce,
+    Deletion, FactContent, Survivors, find_survivors as find_survivors_in, reannounce,
 };
 use crate::pg_instant::database_now;
 use crate::record_restore::{
@@ -66,7 +66,7 @@ pub(super) async fn remove_rows(
     }
     // Before the rows go: a survivor's latest fact is an outbox row that the removal takes with
     // the deleted export (XR-021 CONTRACTS.md R3-06).
-    let mut survivors = find_survivors(&mut transaction, request_id).await?;
+    let mut survivors = find_survivors(&mut transaction, request_id, durable.tenant_id).await?;
     // The ledger is read before the rows go: a tenant-scope deletion removes the account, and the
     // ledger rows of an account go with it (XR-021 CONTRACTS.md R5-06).
     let announcements = read_announcements(&mut transaction, durable.tenant_id, request_id).await?;
@@ -85,8 +85,12 @@ pub(super) async fn remove_rows(
         account_id: durable.tenant_id,
         tombstoned_at: removed_at,
     };
+    let content = FactContent {
+        blobs: &service.blobs,
+        max_event_bytes: service.max_event_bytes,
+    };
     let outdated = survivors
-        .add_outdated(&mut transaction, &deletion, &rebuilt)
+        .add_outdated(&mut transaction, &deletion, &rebuilt, &content)
         .await?;
     dropped_facts.merge(drop_published_fact_rows(&mut transaction, &outdated, &[]).await?);
     insert_tombstones(
@@ -107,7 +111,7 @@ pub(super) async fn remove_rows(
     )
     .await?;
     if !survivors.is_empty() {
-        reannounce(&mut transaction, &deletion, &survivors).await?;
+        reannounce(&mut transaction, &deletion, &survivors, &content).await?;
     }
     if fault == FinalizationFault::AfterTombstones {
         transaction.rollback().await?;
@@ -592,6 +596,7 @@ async fn i64_item_ids(
 async fn find_survivors(
     transaction: &mut Tx<'_>,
     request_id: Uuid,
+    account_id: Uuid,
 ) -> Result<Survivors, PrivacyDeletionError> {
     let exports = item_ids(transaction, request_id, "export", "remove").await?;
     let archives: Vec<Uuid> = sqlx::query_scalar(
@@ -600,5 +605,5 @@ async fn find_survivors(
     .bind(&exports)
     .fetch_all(&mut **transaction)
     .await?;
-    Ok(find_survivors_in(transaction, request_id, &archives).await?)
+    Ok(find_survivors_in(transaction, request_id, account_id, &archives).await?)
 }

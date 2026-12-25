@@ -10,10 +10,13 @@
 //! Conversations are projected one at a time, because together they can be larger than the
 //! memory of the process. This projection is verified only with synthetic exports.
 
+mod attachments;
 mod messages;
 mod reannounce;
 
 pub(crate) use reannounce::{Deletion, Survivors, find_survivors, reannounce};
+
+use reannounce::retained_conversation;
 
 use ratatoskr_ai_archive_contracts::{
     AiArchiveCompleteness, AiArchiveImport, AiArchiveProvenance, AiCompletenessReport,
@@ -22,7 +25,7 @@ use ratatoskr_ai_archive_contracts::{
 };
 use ratatoskr_identifiers::{
     AiArchiveId, AiConversationId, AiProjectId, BlobRef, ContentDigest, DigestAlgorithm, DigestHex,
-    EntityLocalId, Extensions, TenantRef, canonical_json,
+    EntityLocalId, Extensions, TenantRef, WireTimestamp, canonical_json,
 };
 use sha2::Digest as _;
 use sqlx::{Postgres, Transaction};
@@ -48,6 +51,9 @@ pub enum ProjectionError {
     /// A fact could not be constructed or stored.
     #[error("fact projection event failed")]
     Event(#[from] crate::OutboxError),
+    /// The bytes of an attachment could not be read.
+    #[error("the bytes of an attachment could not be read")]
+    Blob(#[from] crate::BlobStoreError),
     /// A persisted value contradicts the contract it must satisfy.
     #[error("a persisted value cannot be represented by the archive contract")]
     Unrepresentable,
@@ -63,6 +69,14 @@ pub(crate) enum HeadPolicy {
     WithNews,
 }
 
+/// Where the text of attachments comes from, and how much of it a fact can hold.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct FactContent<'a> {
+    pub(crate) blobs: &'a crate::BlobStore,
+    /// The largest serialized envelope that may be enqueued (XR-021 CONTRACTS.md R2-04 rule 4).
+    pub(crate) max_event_bytes: u64,
+}
+
 /// The import a projection describes.
 #[derive(Debug, Clone, Copy)]
 pub(crate) struct FactScope<'a> {
@@ -71,8 +85,7 @@ pub(crate) struct FactScope<'a> {
     pub(crate) account_id: Uuid,
     pub(crate) parser: &'a ParserId,
     pub(crate) head: HeadPolicy,
-    /// The largest serialized envelope that may be enqueued (XR-021 CONTRACTS.md R2-04 rule 4).
-    pub(crate) max_event_bytes: u64,
+    pub(crate) content: FactContent<'a>,
 }
 
 /// What one projection did.
@@ -83,12 +96,17 @@ pub(crate) struct ProjectionOutcome {
     /// Facts left out because their envelope exceeds the configured limit. The caller reports
     /// them in the same transaction so the user is told the truth.
     pub(crate) too_large: u32,
+    /// Conversations whose fact holds not all the text of their attachments. No subject is lost, so
+    /// this names no gap.
+    pub(crate) attachments_too_large: u32,
 }
 
 /// One fact built from rows, with the digest that decides whether it is news.
 struct Candidate {
     event: NormalizedArchiveEvent,
     digest: ContentDigest,
+    /// The export that a deletion takes the fact away with.
+    export_id: Uuid,
     /// The outbox row of the fact that this one replaces. It makes a content that comes back after
     /// another one a new fact.
     previous_fact: Option<i64>,
@@ -101,8 +119,8 @@ struct Candidate {
 /// is `added` when no earlier fact exists for its identity, `updated` when its
 /// content digest changed, and absent when it did not. An account without a
 /// Platform mapping emits nothing at all. A fact whose serialized envelope exceeds
-/// `scope.max_event_bytes` is counted and not enqueued: the archive neither truncates nor splits
-/// a conversation.
+/// `scope.content.max_event_bytes` is counted and not enqueued: only the text of attachments is ever
+/// left out of a fact.
 ///
 /// # Errors
 ///
@@ -129,6 +147,7 @@ pub(crate) async fn project_import_facts(
         head: Some(Candidate {
             event: NormalizedArchiveEvent::archive_imported(&import)?,
             digest: head_digest,
+            export_id: scope.export_id,
             previous_fact: None,
         }),
         outcome: ProjectionOutcome::default(),
@@ -140,8 +159,24 @@ pub(crate) async fn project_import_facts(
         queue.push(transaction, project).await?;
     }
     for row in messages::conversation_rows(transaction, scope.export_id).await? {
-        if let Some(conversation) = conversation_candidate(transaction, row, &provenance).await? {
-            queue.push(transaction, conversation).await?;
+        let fact = conversation_fact(transaction, row, &provenance, &scope.content).await?;
+        queue
+            .push_conversation(transaction, fact, scope.export_id, import.imported_at)
+            .await?;
+    }
+    // An archive can hold the files of a conversation that came without them. The archive that holds
+    // the conversation stays its evidence.
+    let files = observed_files(transaction, scope.export_id).await?;
+    let completed =
+        messages::conversations_with(transaction, scope.account_id, &files, Some(scope.export_id))
+            .await?;
+    for row in messages::conversation_rows_of(transaction, &completed).await? {
+        let known =
+            retained_conversation(transaction, import.imported_at, row, &scope.content).await?;
+        if let Some((evidence, fact)) = known {
+            queue
+                .push_conversation(transaction, fact, evidence.export_id, import.imported_at)
+                .await?;
         }
     }
     Ok(queue.outcome)
@@ -171,12 +206,29 @@ impl FactQueue<'_> {
         self.enqueue(transaction, candidate).await
     }
 
+    /// Enqueues the fact of a conversation, unless it says what was announced last.
+    async fn push_conversation(
+        &mut self,
+        transaction: &mut Tx<'_>,
+        fact: ConversationFact,
+        export_id: Uuid,
+        occurred_at: WireTimestamp,
+    ) -> Result<(), ProjectionError> {
+        if fact.attachments_too_large {
+            self.outcome.attachments_too_large += 1;
+        }
+        match conversation_candidate(transaction, fact, export_id, occurred_at).await? {
+            Some(candidate) => self.push(transaction, candidate).await,
+            None => Ok(()),
+        }
+    }
+
     async fn enqueue(
         &mut self,
         transaction: &mut Tx<'_>,
         candidate: Candidate,
     ) -> Result<(), ProjectionError> {
-        if serialized_len(&candidate.event)? > self.scope.max_event_bytes {
+        if serialized_len(&candidate.event)? > self.scope.content.max_event_bytes {
             self.outcome.too_large = self.outcome.too_large.saturating_add(1);
             tracing::warn!(
                 event_type = candidate.event.event_type,
@@ -186,7 +238,7 @@ impl FactQueue<'_> {
         }
         let placement = OutboxPlacement {
             account_id: Some(self.scope.account_id),
-            export_id: Some(self.scope.export_id),
+            export_id: Some(candidate.export_id),
             deduplication_key: Some(format!(
                 "{}:{}:{}:{}",
                 candidate.event.event_type,
@@ -422,6 +474,7 @@ async fn project_candidates(
         candidates.push(Candidate {
             event,
             digest: content_digest,
+            export_id: scope.export_id,
             previous_fact,
         });
     }
@@ -456,27 +509,51 @@ fn project_title(title: Option<&str>, external_id: &str) -> Result<AiTitle, Proj
         .ok_or(ProjectionError::Unrepresentable)
 }
 
+/// The files whose bytes an export holds, by provider id.
+async fn observed_files(
+    transaction: &mut Tx<'_>,
+    export_id: Uuid,
+) -> Result<std::collections::BTreeSet<String>, sqlx::Error> {
+    let files: Vec<String> = sqlx::query_scalar(
+        "SELECT a.external_id FROM chatgpt_archive.export_entity_observations o
+         JOIN chatgpt_archive.assets a ON a.id = o.entity_id
+         WHERE o.export_id = $1 AND o.entity_kind = 'asset' AND o.content_digest IS NOT NULL",
+    )
+    .bind(export_id)
+    .fetch_all(&mut **transaction)
+    .await?;
+    Ok(files.into_iter().collect())
+}
+
 /// A conversation as the fact carries it, with the provenance it is announced with.
+struct ConversationFact {
+    provenance: AiArchiveProvenance,
+    conversation: AiConversation,
+    /// Whether some text of its attachments was left out.
+    attachments_too_large: bool,
+}
+
 async fn conversation_fact(
     transaction: &mut Tx<'_>,
     row: messages::ConversationRow,
     base: &AiArchiveProvenance,
-) -> Result<(AiArchiveProvenance, AiConversation), ProjectionError> {
+    content: &FactContent<'_>,
+) -> Result<ConversationFact, ProjectionError> {
     let provenance = entity_provenance(
         base,
         row.parser_name.as_deref(),
         row.parser_version.as_deref(),
     )?;
-    let (messages, warnings) = messages::conversation_messages(
+    let messages = messages::conversation_messages(
         transaction,
         row.id,
         &provenance.parser_name,
         &provenance.parser_version,
     )
     .await?;
-    let content_digest = AiConversation::compute_content_digest(&messages)
+    let content_digest = AiConversation::compute_content_digest(&messages.items)
         .map_err(|_| ProjectionError::Unrepresentable)?;
-    let conversation = AiConversation {
+    let mut conversation = AiConversation {
         ai_conversation_id: AiConversationId(row.id),
         provider: provenance.provider.clone(),
         external_conversation_id: EntityLocalId::parse(&row.external_id).ok(),
@@ -485,24 +562,37 @@ async fn conversation_fact(
         title: row.title.and_then(|title| AiTitle::parse(&title).ok()),
         provider_created_at: row.created_at.as_deref().and_then(wire_instant),
         provider_updated_at: row.updated_at.as_deref().and_then(wire_instant),
-        messages,
+        messages: messages.items,
         content_digest,
         parser_name: provenance.parser_name.clone(),
         parser_version: provenance.parser_version.clone(),
-        warnings,
+        warnings: messages.warnings,
         extensions: Extensions::new(),
     };
-    Ok((provenance, conversation))
+    let attachments_too_large =
+        attachments::insert(&mut conversation, messages.attachments, content).await?;
+    conversation.content_digest = AiConversation::compute_content_digest(&conversation.messages)
+        .map_err(|_| ProjectionError::Unrepresentable)?;
+    Ok(ConversationFact {
+        provenance,
+        conversation,
+        attachments_too_large,
+    })
 }
 
-/// The fact of one conversation, or `None` when its content is what was announced last.
+/// The event of one conversation, or `None` when its content is what was announced last.
 async fn conversation_candidate(
     transaction: &mut Tx<'_>,
-    row: messages::ConversationRow,
-    base: &AiArchiveProvenance,
+    fact: ConversationFact,
+    export_id: Uuid,
+    occurred_at: WireTimestamp,
 ) -> Result<Option<Candidate>, ProjectionError> {
-    let id = row.id;
-    let (provenance, conversation) = conversation_fact(transaction, row, base).await?;
+    let ConversationFact {
+        provenance,
+        conversation,
+        ..
+    } = fact;
+    let id = conversation.ai_conversation_id.0;
     let digest = announced_digest(serde_json::to_value(&conversation)?)?;
     let previous = last_announced(
         transaction,
@@ -529,8 +619,9 @@ async fn conversation_candidate(
         })?,
     };
     Ok(Some(Candidate {
-        event,
+        event: event.occurring_at(occurred_at),
         digest,
+        export_id,
         previous_fact,
     }))
 }

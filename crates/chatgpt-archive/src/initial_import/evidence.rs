@@ -17,7 +17,7 @@ use super::{InitialImportWorker, Pending};
 use crate::blob_protocol::{HeldBytes, Registration, register_blobs, share_erasure_gate};
 use crate::chatgpt_export::SCHEMA_ID;
 use crate::chatgpt_export::reader::ExportStream;
-use crate::contract_projection::{FactScope, project_import_facts};
+use crate::contract_projection::{FactContent, FactScope, ProjectionOutcome, project_import_facts};
 use crate::export_store::{Stored, store_next};
 use crate::normalized_persist::{ExportScope, persist_records};
 use crate::receipt::report::ImportSummary;
@@ -282,6 +282,7 @@ impl InitialImportWorker {
                 gap_count: u32::try_from(gaps.len()).unwrap_or(u32::MAX),
                 warning_count: 0,
                 facts_too_large: 0,
+                attachments_too_large: 0,
             },
             counts,
             gaps,
@@ -334,24 +335,34 @@ impl InitialImportWorker {
         Ok(())
     }
 
-    /// Announces what changed, and returns how many facts were too large. The number is also stored
-    /// with the completeness report of the run, for an operation that is correlated later.
+    /// How much a fact can hold, and where the text of attachments is.
+    pub(crate) const fn fact_content(&self) -> FactContent<'_> {
+        FactContent {
+            blobs: &self.blobs,
+            max_event_bytes: self.max_event_bytes,
+        }
+    }
+
+    /// Announces what changed. The numbers of what was too large are also stored with the
+    /// completeness report of the run, for an operation that is correlated later.
     pub(crate) async fn announce(
         &self,
         tx: &mut Tx<'_>,
         run_id: Uuid,
         facts: &FactScope<'_>,
-    ) -> Result<u32, ReparseError> {
+    ) -> Result<ProjectionOutcome, ReparseError> {
         let projected = project_import_facts(tx, &self.owners, facts).await?;
         sqlx::query(
             "UPDATE chatgpt_archive.completeness_reports
-             SET counts = counts || jsonb_build_object('facts_too_large', $2::bigint)
+             SET counts = counts || jsonb_build_object('facts_too_large', $2::bigint,
+                                               'attachments_too_large', $3::bigint)
              WHERE import_run_id = $1",
         )
         .bind(run_id)
         .bind(i64::from(projected.too_large))
+        .bind(i64::from(projected.attachments_too_large))
         .execute(&mut **tx)
         .await?;
-        Ok(projected.too_large)
+        Ok(projected)
     }
 }

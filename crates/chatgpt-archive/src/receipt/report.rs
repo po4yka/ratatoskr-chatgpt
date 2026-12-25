@@ -20,12 +20,19 @@ pub(crate) const FACTS_TOO_LARGE_WARNING_CODE: &str = "ai_archive.facts.too_larg
 const FACTS_TOO_LARGE_WARNING_MESSAGE: &str =
     "Some conversations are too large to add to the library.";
 
-/// The warning that tells the user a fact never reached the library (XR-021 CONTRACTS.md R2-04
+/// Warning code for conversations whose fact holds not all the text of their attachments.
+const ATTACHMENTS_TOO_LARGE_WARNING_CODE: &str = "ai_archive.attachments.too_large";
+
+/// User-safe message of the attachments warning.
+const ATTACHMENTS_TOO_LARGE_WARNING_MESSAGE: &str =
+    "Some attachments are too large to add to the library in full.";
+
+/// The warning that tells the user that content never reached the library (XR-021 CONTRACTS.md R2-04
 /// rule 4). It carries no field path and no count, so it discloses nothing about content.
-fn facts_too_large_warning() -> Result<WarningEnvelope, RepositoryError> {
+fn content_warning(code: &str, message: &str) -> Result<WarningEnvelope, RepositoryError> {
     Ok(WarningEnvelope {
-        code: ErrorCode::parse(FACTS_TOO_LARGE_WARNING_CODE).map_err(invalid_contract)?,
-        message: SafeMessage::parse(FACTS_TOO_LARGE_WARNING_MESSAGE).map_err(invalid_contract)?,
+        code: ErrorCode::parse(code).map_err(invalid_contract)?,
+        message: SafeMessage::parse(message).map_err(invalid_contract)?,
         field_path: None,
         extensions: Extensions::new(),
     })
@@ -43,6 +50,8 @@ pub(crate) struct ImportSummary {
     /// How many facts were not enqueued because their envelope exceeded the configured limit
     /// (XR-021 CONTRACTS.md R2-04 rule 4).
     pub(crate) facts_too_large: u32,
+    /// How many conversations were announced without some text of their attachments.
+    pub(crate) attachments_too_large: u32,
 }
 
 /// Produces the terminal Platform result after normalized import truth exists.
@@ -69,7 +78,17 @@ pub(crate) fn imported(
         warnings.push(incomplete_import_warning());
     }
     if summary.facts_too_large > 0 {
-        warnings.push(facts_too_large_warning()?);
+        warnings.push(content_warning(
+            FACTS_TOO_LARGE_WARNING_CODE,
+            FACTS_TOO_LARGE_WARNING_MESSAGE,
+        )?);
+    }
+    // No subject is lost, so the status does not change.
+    if summary.attachments_too_large > 0 {
+        warnings.push(content_warning(
+            ATTACHMENTS_TOO_LARGE_WARNING_CODE,
+            ATTACHMENTS_TOO_LARGE_WARNING_MESSAGE,
+        )?);
     }
     let report = OperationReported {
         operation_id,
@@ -144,6 +163,7 @@ mod tests {
             gap_count: u32::from(completeness != AiArchiveCompleteness::Complete),
             warning_count: 0,
             facts_too_large: 0,
+            attachments_too_large: 0,
         }
     }
 
