@@ -50,7 +50,7 @@ Tests: `crates/chatgpt-archive/tests/privacy_deletion_resume.rs`, `crates/chatgp
 
 ## References to deleted exports
 
-- The `platform_operation_imports` and `reparse_runs` rows of a deleted export go with it.
+- The `platform_operation_imports` and `reparse_runs` rows of a deleted export go with it, and so do the [cancels](import-cancel.md) of its operations.
 - A retained project, conversation or asset whose first-seen or observed export is deleted then names the earliest retained export that observed it, or NULL. A deleted last-seen export is replaced by the latest retained one.
 - A retained asset loses its bytes when no retained export held them. An export that only names a file is no evidence for its bytes.
 - A test fails when a foreign key into a deleted table neither cascades nor is handled here.

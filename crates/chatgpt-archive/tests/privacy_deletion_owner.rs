@@ -136,11 +136,29 @@ async fn a_tenant_deletion_spanning_two_owners_sends_one_tombstone_to_each_owner
     let second = fixture.import(Some(USER_B), &[("conv-a", "second")]).await;
     let conv_a = fixture.conversation("conv-a").await;
     let conv_b = fixture.conversation("conv-b").await;
+    // Each user has a cancel that no operation matches.
+    for user in [USER_A, USER_B, USER_C] {
+        sqlx::query(
+            "INSERT INTO chatgpt_archive.operation_cancels (operation_id, tenant_ref)
+             VALUES ($1, $2)",
+        )
+        .bind(Uuid::now_v7())
+        .bind(owner(user))
+        .execute(fixture.database.pool())
+        .await
+        .expect("a cancel that waits for its archive");
+    }
 
     fixture
         .delete(first.account, PrivacyDeletionScope::Tenant)
         .await;
 
+    let cancels: Vec<String> =
+        sqlx::query_scalar("SELECT tenant_ref FROM chatgpt_archive.operation_cancels")
+            .fetch_all(fixture.database.pool())
+            .await
+            .expect("the cancels are readable");
+    assert_eq!(cancels, [owner(USER_C)], "only the third user keeps one");
     let mut expected = vec![
         (
             format!("archive:{}", first.archive),

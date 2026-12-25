@@ -54,6 +54,6 @@ Tests: `crates/chatgpt-archive/tests/receipt_receiver.rs`.
 - A stored receipt has published its bytes in the [BlobStore](blob-storage.md). The export row holds the blob reference, digest, length, acquisition mode and receive time.
 - A duplicate is the same digest in the same account. It adds no export row and never touches the original evidence.
 - Two accounts can hold equal bytes. Each has its own export, and they share one object.
-- A duplicate from Platform reuses the archive and its import result and binds the new operation to them, so every operation gets its own report.
+- A duplicate from Platform reuses the archive and its import result and binds the new operation to them, so every operation gets its own report. After a [cancelled](import-cancel.md) import it gets a new run instead.
 
 Tests: `crates/chatgpt-archive/tests/receipt_repository_pg.rs`, `crates/chatgpt-archive/tests/receipt_receiver.rs`.

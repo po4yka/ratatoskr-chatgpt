@@ -65,6 +65,7 @@ pub mod event_bus;
 mod export_store;
 mod initial_import;
 mod normalized_persist;
+pub mod operation_cancel;
 pub mod outbox;
 mod owner;
 pub mod parser_migration;

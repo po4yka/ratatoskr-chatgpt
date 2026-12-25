@@ -8,12 +8,12 @@ The durable states of one import run, from the first received byte to the result
 |---|---|---|
 | `received` | the run exists, and the bytes stream to staging | `hashed`, `failed` |
 | `hashed` | the digest and length are recorded | `stored`, `duplicate`, `failed` |
-| `stored` | the raw bytes and the export row exist | `inspected`, `failed` |
-| `inspected`, `parsed` | the next stage of the import | the following stage, `failed` |
-| `reconciled` | the last stage before the result | `completed`, `partial`, `failed` |
-| `completed`, `partial`, `failed`, `duplicate`, `quarantined` | terminal | none |
+| `stored` | the raw bytes and the export row exist | `inspected`, `cancelled`, `failed` |
+| `inspected`, `parsed` | the next stage of the import | the following stage, `cancelled`, `failed` |
+| `reconciled` | the last stage before the result | `completed`, `partial`, `cancelled`, `failed` |
+| `completed`, `partial`, `failed`, `duplicate`, `quarantined`, `cancelled` | terminal | none |
 
-- The transition rules refuse a skipped stage and any move from a terminal state. `quarantined` is reserved for exclusion by a safety policy, and nothing sets it today.
+- The transition rules refuse a skipped stage and any move from a terminal state. `quarantined` is reserved for exclusion by a safety policy, and nothing sets it today. A [cancel](import-cancel.md) sets `cancelled`, and an archive that is sent again then gets a new run.
 - A change is a guarded update: it names the state it expects. When two commands race, one succeeds. The other is refused as a conflict and changes nothing.
 - The finish time is set only when the run enters a terminal state.
 - A `duplicate` run names the existing export, and there is no second export row.

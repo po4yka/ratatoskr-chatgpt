@@ -32,6 +32,8 @@ pub enum ImportState {
     Duplicate,
     /// Terminal: reserved for safety-policy exclusion by later items.
     Quarantined,
+    /// Terminal: every operation that waited for the import was cancelled, and nothing of it stayed.
+    Cancelled,
 }
 
 /// Why a stage change was refused.
@@ -58,7 +60,12 @@ impl ImportState {
     pub const fn is_terminal(&self) -> bool {
         matches!(
             self,
-            Self::Completed | Self::Partial | Self::Failed | Self::Duplicate | Self::Quarantined
+            Self::Completed
+                | Self::Partial
+                | Self::Failed
+                | Self::Duplicate
+                | Self::Quarantined
+                | Self::Cancelled
         )
     }
 
@@ -77,6 +84,7 @@ impl ImportState {
             Self::Failed => "failed",
             Self::Duplicate => "duplicate",
             Self::Quarantined => "quarantined",
+            Self::Cancelled => "cancelled",
         }
     }
 
@@ -95,6 +103,7 @@ impl ImportState {
             "failed" => Self::Failed,
             "duplicate" => Self::Duplicate,
             "quarantined" => Self::Quarantined,
+            "cancelled" => Self::Cancelled,
             _ => return None,
         };
         Some(state)
@@ -105,8 +114,8 @@ impl ImportState {
     ///
     /// Legal moves: one step of `received -> hashed -> stored -> inspected ->
     /// parsed -> reconciled`, then either terminal success class;
-    /// `hashed -> duplicate` when the digest check fires; `failed` from any
-    /// non-terminal stage. Terminal stages accept nothing.
+    /// `hashed -> duplicate` when the digest check fires; `cancelled` from `stored`
+    /// to `reconciled`; `failed` from any non-terminal stage. Terminal stages accept nothing.
     ///
     /// # Errors
     ///
@@ -124,6 +133,10 @@ impl ImportState {
                 | (Self::Inspected, Self::Parsed)
                 | (Self::Parsed, Self::Reconciled)
                 | (Self::Reconciled, Self::Completed | Self::Partial)
+                | (
+                    Self::Stored | Self::Inspected | Self::Parsed | Self::Reconciled,
+                    Self::Cancelled
+                )
                 | (_, Self::Failed)
         );
         if legal {

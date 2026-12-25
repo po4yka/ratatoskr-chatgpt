@@ -203,6 +203,15 @@ async fn delete_export_dependents(
     exports: &[Uuid],
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
+        "DELETE FROM chatgpt_archive.operation_cancels
+         WHERE operation_id IN (SELECT operation_id
+                                FROM chatgpt_archive.platform_operation_imports
+                                WHERE export_id = ANY($1))",
+    )
+    .bind(exports)
+    .execute(&mut **transaction)
+    .await?;
+    sqlx::query(
         "DELETE FROM chatgpt_archive.platform_operation_imports
          WHERE export_id = ANY($1)
             OR import_run_id IN (SELECT id FROM chatgpt_archive.import_runs
@@ -240,6 +249,16 @@ async fn delete_exports_and_account(
     .fetch_one(&mut **transaction)
     .await?;
     if removes_account {
+        // A cancel that no operation here matches names the user and nothing else. The ledger
+        // still has every user that the facts of the account named.
+        sqlx::query(
+            "DELETE FROM chatgpt_archive.operation_cancels
+             WHERE tenant_ref IN (SELECT owner_ref FROM chatgpt_archive.announced_subjects
+                                  WHERE account_id = $1)",
+        )
+        .bind(tenant_id)
+        .execute(&mut **transaction)
+        .await?;
         sqlx::query("DELETE FROM chatgpt_archive.accounts WHERE id = $1")
             .bind(tenant_id)
             .execute(&mut **transaction)
@@ -360,7 +379,7 @@ async fn recompute_blob_sharing(
 ///
 /// The digest names the bytes. Two references to one digest can differ in the media type, for
 /// example when a file of one export is the raw archive of another.
-pub(super) async fn blob_is_referenced(
+pub(crate) async fn blob_is_referenced(
     transaction: &mut Tx<'_>,
     blob_ref: &serde_json::Value,
 ) -> Result<bool, sqlx::Error> {

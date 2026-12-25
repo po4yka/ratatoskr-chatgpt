@@ -32,6 +32,8 @@ use service::ServiceProcess;
 use tokio::io::{AsyncReadExt as _, AsyncWriteExt as _};
 
 const ACKS: &str = "ratatoskr_chatgpt_deletion_acks";
+/// The readiness check and the durable of the consumer of the cancels.
+const CANCELS: &str = "ratatoskr_chatgpt_operation_cancels";
 /// A supervised task waits at most 30 seconds before it starts again.
 const PATIENCE: Duration = Duration::from_secs(60);
 
@@ -47,11 +49,12 @@ struct Service {
     broker: PrivateBroker,
     database: DisposableDatabase,
     stream: jetstream::stream::Stream,
+    commands: jetstream::stream::Stream,
     _storage: tempfile::TempDir,
 }
 
 impl Service {
-    /// The service with the shipped broker permissions and every stream, without its durable.
+    /// The service with the shipped broker permissions and every stream, without its durables.
     async fn start() -> Self {
         let broker = PrivateBroker::with_service_stanza();
         let administrator =
@@ -59,7 +62,8 @@ impl Service {
                 .connect(broker.url())
                 .await
                 .expect("the provisioning identity connects");
-        let stream = jetstream::new(administrator)
+        let context = jetstream::new(administrator);
+        let stream = context
             .create_stream(jetstream::stream::Config {
                 name: "ratatoskr_events".to_owned(),
                 subjects: vec!["evt.>".to_owned()],
@@ -67,6 +71,15 @@ impl Service {
             })
             .await
             .expect("the events stream exists");
+        let commands = context
+            .create_stream(jetstream::stream::Config {
+                name: "ratatoskr_commands".to_owned(),
+                // Not the erasure command: one test needs a command that no stream takes.
+                subjects: vec!["cmd.platform.operation.>".to_owned()],
+                ..jetstream::stream::Config::default()
+            })
+            .await
+            .expect("the commands stream exists");
         let database = DisposableDatabase::create().await;
         let storage = tempfile::tempdir().expect("storage");
         let process = ServiceProcess::start(
@@ -90,21 +103,31 @@ impl Service {
             broker,
             database,
             stream,
+            commands,
             _storage: storage,
         }
     }
 
     async fn provision(&self) {
-        self.stream
-            .create_consumer(jetstream::consumer::pull::Config {
-                durable_name: Some(ACKS.to_owned()),
-                filter_subject: "evt.knowledge.deletion.acknowledged.v1".to_owned(),
-                ack_policy: jetstream::consumer::AckPolicy::Explicit,
-                ack_wait: Duration::from_secs(30),
-                ..jetstream::consumer::pull::Config::default()
-            })
-            .await
-            .expect("the durable is provisioned as Edge does");
+        for (stream, durable, subject) in [
+            (&self.stream, ACKS, "evt.knowledge.deletion.acknowledged.v1"),
+            (
+                &self.commands,
+                CANCELS,
+                "cmd.platform.operation.cancel_requested.v1",
+            ),
+        ] {
+            stream
+                .create_consumer(jetstream::consumer::pull::Config {
+                    durable_name: Some(durable.to_owned()),
+                    filter_subject: subject.to_owned(),
+                    ack_policy: jetstream::consumer::AckPolicy::Explicit,
+                    ack_wait: Duration::from_secs(30),
+                    ..jetstream::consumer::pull::Config::default()
+                })
+                .await
+                .expect("the durable is provisioned as Edge does");
+        }
     }
 
     async fn get(&self, path: &str) -> Option<(u16, Value)> {
@@ -150,8 +173,10 @@ impl Service {
 async fn a_lost_durable_withdraws_readiness_until_edge_provisions_it_again() {
     let mut service = Service::start().await;
     service.wait_for(ACKS, Some("restarting")).await;
+    service.wait_for(CANCELS, Some("restarting")).await;
     service.provision().await;
     service.wait_for(ACKS, None).await;
+    service.wait_for(CANCELS, None).await;
 
     service
         .stream

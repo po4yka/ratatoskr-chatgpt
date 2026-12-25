@@ -4,7 +4,8 @@
 
 `schema.sql` is the definition. Its tables, by purpose:
 
-- identity and intake: `accounts`, `exports`, `import_runs`, `platform_operation_imports`;
+- identity and intake: `accounts`, `exports`, `import_runs`, `platform_operation_imports`,
+  `operation_cancels`;
 - the archive: `projects`, `conversations`, `messages`, `message_relations`, `content_parts`, `assets`;
 - evidence and history: `raw_records`, `revisions`, `export_entity_observations`, `entity_versions`,
   `extracted_artifacts`, `completeness_reports`, `tombstones`;

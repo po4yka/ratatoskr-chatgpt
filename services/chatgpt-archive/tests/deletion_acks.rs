@@ -31,6 +31,7 @@ use async_nats::jetstream;
 use broker::PrivateBroker;
 use database::DisposableDatabase;
 use ratatoskr_chatgpt_archive::deletion_ack::consumer::{DURABLE, EVENTS_STREAM, FILTER_SUBJECT};
+use ratatoskr_chatgpt_archive::operation_cancel;
 use ratatoskr_chatgpt_archive::{Database, NormalizedArchiveEvent, OutboxPlacement};
 use ratatoskr_event_envelope::{
     EnvelopeSchemaVersion, EventEnvelope, EventPayload as _, ProducerName,
@@ -74,7 +75,7 @@ fn gauge(port: u16, name: &str) -> Option<f64> {
         .find_map(|line| line.strip_prefix(name)?.trim().parse::<f64>().ok())
 }
 
-/// What Edge provisions before the service starts, except the durable.
+/// What Edge provisions before the service starts, except the durable of the acknowledgements.
 async fn edge_stream(broker: &PrivateBroker) -> (jetstream::Context, jetstream::stream::Stream) {
     let administrator =
         async_nats::ConnectOptions::with_nkey(broker.administrator_seed().to_owned())
@@ -90,6 +91,23 @@ async fn edge_stream(broker: &PrivateBroker) -> (jetstream::Context, jetstream::
         })
         .await
         .expect("the events stream exists");
+    context
+        .create_stream(jetstream::stream::Config {
+            name: operation_cancel::COMMANDS_STREAM.to_owned(),
+            subjects: vec!["cmd.>".to_owned()],
+            ..jetstream::stream::Config::default()
+        })
+        .await
+        .expect("the commands stream exists")
+        .create_consumer(jetstream::consumer::pull::Config {
+            durable_name: Some(operation_cancel::DURABLE.to_owned()),
+            filter_subject: operation_cancel::FILTER_SUBJECT.to_owned(),
+            ack_policy: jetstream::consumer::AckPolicy::Explicit,
+            ack_wait: Duration::from_secs(30),
+            ..jetstream::consumer::pull::Config::default()
+        })
+        .await
+        .expect("the durable of the cancels is created");
     (context, stream)
 }
 

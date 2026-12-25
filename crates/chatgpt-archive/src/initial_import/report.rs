@@ -7,6 +7,67 @@ use uuid::Uuid;
 
 use crate::reparse::ReparseError;
 
+/// Locks the operations of a run that were not reported yet.
+pub(super) async fn lock_unreported(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    run_id: Uuid,
+) -> Result<Vec<Uuid>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT operation_id FROM chatgpt_archive.platform_operation_imports
+         WHERE import_run_id = $1 AND reported_at IS NULL ORDER BY operation_id FOR UPDATE",
+    )
+    .bind(run_id)
+    .fetch_all(&mut **tx)
+    .await
+}
+
+/// Reports `operation_id` as `cancelled`. The caller holds the row of the operation and knows that
+/// it was not reported yet.
+pub(crate) async fn report_cancelled(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    operation_id: Uuid,
+    tenant_id: Uuid,
+    export_id: Uuid,
+) -> Result<(), ReparseError> {
+    let report = serde_json::from_value(serde_json::json!({
+        "operation_id": operation_id,
+        "status": "cancelled",
+    }))?;
+    enqueue_report(tx, &report, operation_id, tenant_id, export_id).await
+}
+
+/// Queues the terminal report of one operation and marks the operation reported.
+async fn enqueue_report(
+    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+    report: &ratatoskr_operation_contracts::OperationReported,
+    operation_id: Uuid,
+    tenant_id: Uuid,
+    export_id: Uuid,
+) -> Result<(), ReparseError> {
+    sqlx::query(
+        "INSERT INTO chatgpt_archive.outbox_events
+         (event_type, aggregate_id, tenant_id, export_id, payload, correlation_id,
+          deduplication_key)
+         VALUES ('platform.operation.reported.v1', $1, $2, $3, $4, $1, $5)
+         ON CONFLICT DO NOTHING",
+    )
+    .bind(operation_id)
+    .bind(tenant_id)
+    .bind(export_id)
+    .bind(serde_json::to_value(operation_report_envelope(report)?)?)
+    .bind(format!("platform.operation.reported.v1:{operation_id}"))
+    .execute(&mut **tx)
+    .await?;
+    sqlx::query(
+        "UPDATE chatgpt_archive.platform_operation_imports SET reported_at = now()
+         WHERE operation_id = $1 AND reported_at IS NULL",
+    )
+    .bind(operation_id)
+    .execute(&mut **tx)
+    .await?;
+    Ok(())
+}
+
 /// Queues the `failed` operation report of every operation bound to `run_id` that has not been
 /// reported yet, once each.
 pub(super) async fn enqueue_failed_reports(
@@ -15,38 +76,11 @@ pub(super) async fn enqueue_failed_reports(
     export_id: Uuid,
     tenant_id: Uuid,
 ) -> Result<(), ReparseError> {
-    let operations: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT operation_id FROM chatgpt_archive.platform_operation_imports
-         WHERE import_run_id = $1 AND reported_at IS NULL ORDER BY operation_id",
-    )
-    .bind(run_id)
-    .fetch_all(&mut **tx)
-    .await?;
+    let operations = lock_unreported(tx, run_id).await?;
     for operation_id in operations {
         let report =
             crate::receipt::report::failed(crate::receipt::PlatformOperation { operation_id })?;
-        let payload = operation_report_envelope(&report)?;
-        sqlx::query(
-            "INSERT INTO chatgpt_archive.outbox_events
-             (event_type, aggregate_id, tenant_id, export_id, payload, correlation_id,
-              deduplication_key)
-             VALUES ('platform.operation.reported.v1', $1, $2, $3, $4, $1, $5)
-             ON CONFLICT DO NOTHING",
-        )
-        .bind(operation_id)
-        .bind(tenant_id)
-        .bind(export_id)
-        .bind(serde_json::to_value(payload)?)
-        .bind(format!("platform.operation.reported.v1:{operation_id}"))
-        .execute(&mut **tx)
-        .await?;
-        sqlx::query(
-            "UPDATE chatgpt_archive.platform_operation_imports SET reported_at = now()
-             WHERE operation_id = $1 AND reported_at IS NULL",
-        )
-        .bind(operation_id)
-        .execute(&mut **tx)
-        .await?;
+        enqueue_report(tx, &report, operation_id, tenant_id, export_id).await?;
     }
     Ok(())
 }
@@ -111,41 +145,14 @@ pub(super) async fn enqueue_operation_reports_in(
     tenant_id: Uuid,
     summary: crate::receipt::report::ImportSummary,
 ) -> Result<(), ReparseError> {
-    let operations: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT operation_id FROM chatgpt_archive.platform_operation_imports
-         WHERE import_run_id = $1 AND reported_at IS NULL ORDER BY operation_id",
-    )
-    .bind(run_id)
-    .fetch_all(&mut **tx)
-    .await?;
+    let operations = lock_unreported(tx, run_id).await?;
     for operation_id in operations {
         let report = crate::receipt::report::imported(
             crate::receipt::PlatformOperation { operation_id },
             archive_id,
             summary,
         )?;
-        let payload = operation_report_envelope(&report)?;
-        sqlx::query(
-            "INSERT INTO chatgpt_archive.outbox_events
-             (event_type, aggregate_id, tenant_id, export_id, payload, correlation_id,
-              deduplication_key)
-             VALUES ('platform.operation.reported.v1', $1, $2, $3, $4, $1, $5)
-             ON CONFLICT DO NOTHING",
-        )
-        .bind(operation_id)
-        .bind(tenant_id)
-        .bind(export_id)
-        .bind(serde_json::to_value(payload)?)
-        .bind(format!("platform.operation.reported.v1:{operation_id}"))
-        .execute(&mut **tx)
-        .await?;
-        sqlx::query(
-            "UPDATE chatgpt_archive.platform_operation_imports SET reported_at = now()
-             WHERE operation_id = $1 AND reported_at IS NULL",
-        )
-        .bind(operation_id)
-        .execute(&mut **tx)
-        .await?;
+        enqueue_report(tx, &report, operation_id, tenant_id, export_id).await?;
     }
     Ok(())
 }

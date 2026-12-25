@@ -15,7 +15,7 @@ The PostgreSQL schema `chatgpt_archive`, which only this service writes.
 
 | Group | Tables |
 |---|---|
-| Receipt | `accounts`, `exports`, `import_runs`, `platform_operation_imports` |
+| Receipt | `accounts`, `exports`, `import_runs`, `platform_operation_imports`, `operation_cancels` |
 | Normalized | `projects`, `conversations`, `messages`, `message_relations`, `content_parts`, `assets`, `revisions` |
 | Evidence | `raw_records`, `extracted_artifacts`, `export_entity_observations`, `entity_versions`, `completeness_reports` |
 | Delivery | `outbox_events`, `inbox`, `announced_subjects`, `tombstones` |

@@ -11,6 +11,7 @@ use uuid::Uuid;
 
 use crate::contract_projection::{FactScope, HeadPolicy, project_import_facts};
 use crate::normalized_persist::{ExportScope, persist_records};
+use crate::operation_cancel::{is_abandoned, restart_cancelled, settle_next};
 use crate::owner::OwnerResolver;
 use crate::privacy_deletion::service::lock_tenant;
 use crate::receipt::report::ImportSummary;
@@ -27,9 +28,10 @@ mod report;
 mod stream;
 
 use gaps::{import_gaps, import_summary};
+pub(crate) use report::report_cancelled;
 use report::{
     enqueue_failed_reports, enqueue_operation_reports, enqueue_operation_reports_in,
-    load_import_summary,
+    load_import_summary, lock_unreported,
 };
 
 /// One received archive and the run that imports it.
@@ -113,6 +115,9 @@ impl InitialImportWorker {
     ///
     /// Returns [`ReparseError`] when durable evidence, parsing, or persistence fails.
     pub async fn process_pending_once(&self) -> Result<usize, ReparseError> {
+        if settle_next(&self.pool, &self.owners).await? || restart_cancelled(&self.pool).await? {
+            return Ok(1);
+        }
         let row: Option<(Uuid, Uuid, Uuid, Uuid, serde_json::Value, String, String)> =
             sqlx::query_as(
                 "SELECT r.id, e.id, e.ai_archive_id, e.account_id, e.blob_ref,
@@ -293,25 +298,50 @@ impl InitialImportWorker {
             .iter()
             .filter(|asset| asset.blob.is_none())
             .count();
-        self.finish(
-            tx,
-            pending,
-            Outcome {
-                parser: &plan.parsed.parser,
-                schema_id: &plan.parsed.schema_id,
-                counts: serde_json::json!({
-                    "conversations": summary.conversation_count,
-                    "messages": summary.message_count,
-                    "assets": summary.asset_count,
-                    "gaps": summary.gap_count,
-                }),
-                summary,
-                gaps,
-                missing_assets: u64::try_from(missing_assets).unwrap_or(u64::MAX),
-                unknown_records: u64::try_from(plan.parsed.raw_records.len()).unwrap_or(u64::MAX),
-            },
-        )
-        .await
+        let finished = self
+            .finish(
+                tx,
+                pending,
+                Outcome {
+                    parser: &plan.parsed.parser,
+                    schema_id: &plan.parsed.schema_id,
+                    counts: serde_json::json!({
+                        "conversations": summary.conversation_count,
+                        "messages": summary.message_count,
+                        "assets": summary.asset_count,
+                        "gaps": summary.gap_count,
+                    }),
+                    summary,
+                    gaps,
+                    missing_assets: u64::try_from(missing_assets).unwrap_or(u64::MAX),
+                    unknown_records: u64::try_from(plan.parsed.raw_records.len())
+                        .unwrap_or(u64::MAX),
+                },
+            )
+            .await?;
+        if !finished {
+            self.discard(stored_artifacts).await?;
+        }
+        Ok(())
+    }
+
+    /// Whether every operation that waits for this import was cancelled.
+    async fn is_abandoned(
+        &self,
+        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
+        pending: &Pending,
+    ) -> Result<bool, sqlx::Error> {
+        let owner = self.owners.owner_of_account(tx, pending.tenant).await?;
+        let owner = owner.map(|owner| owner.to_string());
+        is_abandoned(tx, pending.run, owner.as_deref()).await
+    }
+
+    /// Erases what a stopped import stored, unless a row names it, and ends the cancelled run.
+    async fn discard(&self, stored: &[BlobRef]) -> Result<(), ReparseError> {
+        crate::blob_protocol::erase_unreferenced(&self.pool, &self.blobs, stored).await?;
+        while settle_next(&self.pool, &self.owners).await? {}
+        tracing::info!("a cancelled import was stopped");
+        Ok(())
     }
 
     /// Opens the transaction of an import, or answers `None` when the run has ended.
@@ -327,7 +357,10 @@ impl InitialImportWorker {
         .bind(pending.run)
         .fetch_one(&mut *tx)
         .await?;
-        let ended = matches!(state.as_str(), "completed" | "partial" | "failed");
+        let ended = matches!(
+            state.as_str(),
+            "completed" | "partial" | "failed" | "cancelled"
+        );
         Ok((!ended).then_some(tx))
     }
 
@@ -335,12 +368,14 @@ impl InitialImportWorker {
     ///
     /// Facts first, in the transaction that persisted the rows they are read from: by the time
     /// Platform sees the operation finish, they are already queued.
+    ///
+    /// Returns `false` when the last operation was cancelled meanwhile: nothing is committed then.
     async fn finish(
         &self,
         mut tx: sqlx::Transaction<'static, sqlx::Postgres>,
         pending: &Pending,
         outcome: Outcome<'_>,
-    ) -> Result<(), ReparseError> {
+    ) -> Result<bool, ReparseError> {
         let complete = outcome.gaps.is_empty();
         sqlx::query(
             "INSERT INTO chatgpt_archive.completeness_reports
@@ -399,6 +434,14 @@ impl InitialImportWorker {
         .bind(i64::from(projected.too_large))
         .execute(&mut *tx)
         .await?;
+        // A cancel that comes after this lock waits for the commit and finds its operation
+        // reported. One that came before is found here, because the reports mark the operations and
+        // the check reads only unmarked ones.
+        let _waiting = lock_unreported(&mut tx, pending.run).await?;
+        if self.is_abandoned(&mut tx, pending).await? {
+            tx.rollback().await?;
+            return Ok(false);
+        }
         enqueue_operation_reports_in(
             &mut tx,
             pending.run,
@@ -412,7 +455,7 @@ impl InitialImportWorker {
         )
         .await?;
         tx.commit().await?;
-        Ok(())
+        Ok(true)
     }
 }
 
@@ -474,7 +517,7 @@ async fn mark_permanent_failure(
     let marked = sqlx::query(
         "UPDATE chatgpt_archive.import_runs
          SET state = 'failed', finished_at = now()
-         WHERE id = $1 AND state NOT IN ('completed', 'partial', 'failed')",
+         WHERE id = $1 AND state NOT IN ('completed', 'partial', 'failed', 'cancelled')",
     )
     .bind(run_id)
     .execute(&mut *tx)

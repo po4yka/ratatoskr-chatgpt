@@ -21,8 +21,9 @@ What the operator listener (`RATATOSKR__ADMIN__LISTEN_ADDRESS`) reports about th
 | `database` | a database is configured | the last probe answered; one runs every 5 seconds | `unreachable` |
 | `initial_import_worker` | the receipt is mounted | the last import pass succeeded | `import_failed` |
 | `outbox` | the event bus is configured | the last pass that needed the broker published | `publish_failed` |
-| `bus` | the event bus is configured | the first connection of the consumer was made | `disconnected` |
+| `bus` | the event bus is configured | the first connection of the consumers was made | `disconnected` |
 | `ratatoskr_chatgpt_deletion_acks` | the first connection was made | the consumer reads its durable | `message_overdue` |
+| `ratatoskr_chatgpt_operation_cancels` | the first connection was made | the consumer reads its durable | `message_overdue` |
 
 Every task can also be `starting`, `restarting` or `stopped`. An outage of Knowledge, an unanswered tombstone and an undeliverable row do not make the service unready.
 
@@ -31,7 +32,7 @@ Every task can also be `starting`, `restarting` or `stopped`. An outage of Knowl
 - `ratatoskr-service-runtime` supervises the tasks. One that fails, returns or panics is logged and starts again after 1 second, then after twice as long each time, up to 30 seconds. The process goes on, and readiness fails meanwhile.
 - So a missing or changed durable, a lost broker and an outbox row that can never be published make the service not ready and do not end it. It is ready again when the cause is gone.
 - The relay of the outbox is this service's own and not the one of the crate. An erasure needs the stream sequence of every published copy of a fact and waits for a publication in flight, and a tombstone is sent again until Knowledge answers. ADR-0012 of `ratatoskr-contracts` records this.
-- The relay reads the NKey seed for each new connection of its own. The consumer keeps the seed of its first connection, so a rotated seed needs a restart.
+- The relay reads the NKey seed for each new connection of its own. The consumers keep the seed of their first connection, so a rotated seed needs a restart.
 
 ## Lifecycle
 
