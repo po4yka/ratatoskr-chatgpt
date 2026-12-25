@@ -4,9 +4,10 @@ Which parser reads an archive. The registry decides from the inspected structure
 
 ## Registration
 
-- A parser declares a stable name, a version, the acquisition modes it accepts, and the file names that must be in the archive.
+- A parser declares a stable name, a version, the acquisition modes it accepts, the file names that must be in the archive, and the file names that must not be.
 - Registering the same name and version twice is refused (`DuplicateIdentity`), and the first registration stays selectable.
-- The service registers one parser: [`synthetic-conversations`](synthetic-conversations-parser.md).
+- The service registers two parsers, and the marker file `ratatoskr-synthetic-export.json` decides between them. [`synthetic-conversations`](synthetic-conversations-parser.md) needs the marker. [`chatgpt-consumer-export`](chatgpt-consumer-export.md) takes every other archive and decides from the content whether it is the export.
+- No real export can hold the marker. The provider chooses the names of its own files, and it puts a file id before the name that a person gave a file. The marker selects a parser and gives no other right.
 
 ## Automatic selection
 
@@ -24,7 +25,7 @@ An import passes the inventory and the acquisition mode. No parser runs unless e
 
 [Reparse](archive-reparse.md) and [parser migration](parser-version-migration.md) name an exact version.
 
-- Exact lookup returns that one parser without automatic selection. It refuses a parser whose modes or required files do not match the archive.
+- Exact lookup returns that one parser without automatic selection. It refuses a parser whose modes, required files or refused files do not match the archive.
 - The list of compatible versions is in a fixed order, whatever the order of registration: by name, then by version part, with numeric parts compared as numbers.
 - Neither lookup changes automatic selection.
 

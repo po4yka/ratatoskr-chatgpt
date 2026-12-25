@@ -35,7 +35,10 @@ async fn parsed_fixture() -> ratatoskr_chatgpt_archive::ParsedConversations {
         entries: Vec::new(),
         compressed_bytes: 0,
         decompressed_bytes: 0,
-        signals: BTreeSet::from(["conversations.json".to_owned()]),
+        signals: BTreeSet::from([
+            "conversations.json".to_owned(),
+            ratatoskr_chatgpt_archive::SYNTHETIC_MARKER.to_owned(),
+        ]),
     };
     let ParserSelection::Selected(parser) =
         registry.select(&inventory, AcquisitionMode::ConsumerExport)
@@ -69,7 +72,10 @@ async fn parsed_archive_fixture() -> ratatoskr_chatgpt_archive::ParsedConversati
         entries: Vec::new(),
         compressed_bytes: 0,
         decompressed_bytes: 0,
-        signals: BTreeSet::from(["conversations.json".to_owned()]),
+        signals: BTreeSet::from([
+            "conversations.json".to_owned(),
+            ratatoskr_chatgpt_archive::SYNTHETIC_MARKER.to_owned(),
+        ]),
     };
     let ParserSelection::Selected(selected) =
         registry.select(&inventory, AcquisitionMode::ConsumerExport)

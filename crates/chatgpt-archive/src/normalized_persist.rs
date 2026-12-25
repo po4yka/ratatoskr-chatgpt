@@ -13,8 +13,11 @@ use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::entity_versions::{
-    PROJECT, ProjectVersion, VersionError, keep_project_version, observe,
+    CONVERSATION, ConversationVersion, PROJECT, ProjectVersion, VersionError, append_revision,
+    keep_conversation_version, keep_project_version, observe,
 };
+use crate::reconciliation::digest::conversation_digest;
+use crate::reparse::ReparseError;
 use crate::{
     ContentPartKind, MessageRole, ParsedContentPart, ParsedConversation, ParsedConversations,
     ParsedMessage, ParsedProject, ParserId,
@@ -22,12 +25,128 @@ use crate::{
 
 type Tx<'a> = Transaction<'a, Postgres>;
 
+/// The export that presented the records, the account it belongs to and the parser that read it.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct ExportScope<'a> {
+    pub(crate) account_id: Uuid,
+    pub(crate) export_id: Uuid,
+    pub(crate) parser: &'a ParserId,
+}
+
 /// Latest representable provider instant, 9999-12-31T23:59:59Z in epoch seconds.
 const MAX_EPOCH_SECONDS: f64 = 253_402_300_799.0;
 
 /// Provider epoch seconds that `PostgreSQL` can store, or none.
-fn storable_epoch(seconds: Option<f64>) -> Option<f64> {
+pub(crate) fn storable_epoch(seconds: Option<f64>) -> Option<f64> {
     seconds.filter(|value| value.is_finite() && (0.0..=MAX_EPOCH_SECONDS).contains(value))
+}
+
+/// Persists the projects, conversation rows, revisions and the normalized detail of
+/// every conversation that is new or changed.
+// TODO(author): a single-export reparse of an export that is not the newest observer of a record
+// writes its older content into the shared row until a newer export is reparsed. When the
+// reparsed export is not the newest observer, update only its own observation and snapshot.
+pub(crate) async fn persist_records(
+    transaction: &mut Tx<'_>,
+    scope: &ExportScope<'_>,
+    records: &ParsedConversations,
+) -> Result<(), ReparseError> {
+    let projects = persist_projects(
+        transaction,
+        scope.account_id,
+        scope.export_id,
+        records,
+        scope.parser,
+    )
+    .await?;
+    for parsed in &records.conversations {
+        let digest = conversation_digest(parsed);
+        // One row per provider conversation id for the account, shared by every export that
+        // holds it (XR-021 CONTRACTS.md R3-06).
+        let (id, held): (Uuid, Option<String>) = sqlx::query_as(
+            "INSERT INTO chatgpt_archive.conversations (id, account_id, external_id)
+             VALUES ($1, $2, $3)
+             ON CONFLICT (account_id, external_id) DO UPDATE SET updated_at = now()
+             RETURNING id, content_digest",
+        )
+        .bind(Uuid::now_v7())
+        .bind(scope.account_id)
+        .bind(&parsed.external_id)
+        .fetch_one(&mut **transaction)
+        .await?;
+        observe(
+            transaction,
+            scope.export_id,
+            CONVERSATION,
+            id,
+            Some(&digest),
+        )
+        .await?;
+        if held.as_deref() == Some(digest.as_str()) {
+            // Read again, unchanged: the export saw it, and nothing else about it moves.
+            sqlx::query(
+                "UPDATE chatgpt_archive.conversations
+                 SET first_seen_export = COALESCE(first_seen_export, $2), last_seen_export = $2
+                 WHERE id = $1",
+            )
+            .bind(id)
+            .bind(scope.export_id)
+            .execute(&mut **transaction)
+            .await?;
+            // The messages this export presented are evidence of it too, so deleting an earlier
+            // export keeps them with the conversation that stays. A message only an earlier
+            // version held is not.
+            let presented: Vec<&str> = parsed
+                .messages
+                .iter()
+                .map(|message| message.external_id.as_str())
+                .collect();
+            sqlx::query(
+                "INSERT INTO chatgpt_archive.export_entity_observations
+                 (export_id, entity_kind, entity_id)
+                 SELECT $1, 'message', m.id FROM chatgpt_archive.messages m
+                 WHERE m.conversation_id = $2 AND m.external_id = ANY($3)
+                 ON CONFLICT DO NOTHING",
+            )
+            .bind(scope.export_id)
+            .bind(id)
+            .bind(&presented)
+            .execute(&mut **transaction)
+            .await?;
+            continue;
+        }
+        let parser = scope.parser;
+        append_revision(
+            transaction,
+            id,
+            scope.export_id,
+            &digest,
+            (&parser.name, &parser.version),
+        )
+        .await?;
+        keep_conversation_version(
+            transaction,
+            id,
+            &digest,
+            &ConversationVersion {
+                conversation: parsed.clone(),
+                project_external_id: project_external_id_of(records, &parsed.external_id),
+                parser_name: parser.name.clone(),
+                parser_version: parser.version.clone(),
+            },
+        )
+        .await?;
+        persist_conversation_detail(
+            transaction,
+            scope.export_id,
+            id,
+            project_of_conversation(records, &projects, &parsed.external_id),
+            parsed,
+            scope.parser,
+        )
+        .await?;
+    }
+    Ok(())
 }
 
 /// Upserts every project the parse evidenced and returns provider id to row id.
@@ -95,7 +214,7 @@ pub(crate) async fn persist_projects(
         // The stamp the row carries now is the one this content was first written under.
         version.parser_name = stamp_name.unwrap_or(version.parser_name);
         version.parser_version = stamp_version.unwrap_or(version.parser_version);
-        observe(transaction, export_id, PROJECT, id, &digest).await?;
+        observe(transaction, export_id, PROJECT, id, Some(&digest)).await?;
         keep_project_version(transaction, id, &version).await?;
         ids.insert(project.external_id.clone(), id);
     }
@@ -318,6 +437,8 @@ const fn content_kind(kind: &ContentPartKind) -> &'static str {
         ContentPartKind::Text => "text",
         ContentPartKind::ToolCall => "tool_call",
         ContentPartKind::ToolResult => "tool_result",
+        ContentPartKind::Thinking => "thinking",
+        ContentPartKind::Context => "context",
         ContentPartKind::Image => "image",
         ContentPartKind::File => "file",
         ContentPartKind::Unknown => "unknown",

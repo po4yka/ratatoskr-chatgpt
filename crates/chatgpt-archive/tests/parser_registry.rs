@@ -24,6 +24,7 @@ fn parser(name: &str) -> ParserRegistration {
         },
         modes: vec![AcquisitionMode::ConsumerExport],
         required_signals: BTreeSet::from(["conversations.json".to_owned()]),
+        refused_signals: BTreeSet::new(),
     }
 }
 

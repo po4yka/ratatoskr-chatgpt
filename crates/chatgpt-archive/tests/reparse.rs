@@ -39,6 +39,7 @@ async fn database(url: &str) -> Result<Database, Box<dyn std::error::Error>> {
         max_archive_entry_bytes: 1_048_576,
         max_archive_decompressed_bytes: 2_097_152,
         max_archive_compression_ratio: 100,
+        max_record_bytes: 1_048_576,
     };
     let database = Database::connect(&storage, &limits).await?;
     database.apply_schema().await?;
@@ -52,6 +53,7 @@ fn limits() -> ArchiveLimits {
         max_entry_bytes: 1_048_576,
         max_decompressed_bytes: 2_097_152,
         max_compression_ratio: 100,
+        max_record_bytes: 1_048_576,
     }
 }
 
@@ -125,6 +127,7 @@ fn registration(version: &str) -> ParserRegistration {
         },
         modes: vec![AcquisitionMode::ConsumerExport],
         required_signals: BTreeSet::from(["conversations.json".to_owned()]),
+        refused_signals: BTreeSet::new(),
     }
 }
 

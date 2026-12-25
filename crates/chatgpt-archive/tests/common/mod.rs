@@ -26,6 +26,9 @@ use ratatoskr_chatgpt_archive::config::{Limits, StorageConfig};
 use secrecy::SecretString;
 use uuid::Uuid;
 
+/// The file that only an archive of the synthetic schema has.
+pub(crate) const SYNTHETIC_MARKER: &str = "ratatoskr-synthetic-export.json";
+
 pub(crate) const MEDIA_TYPE: &str = "application/zip";
 
 /// The administrative database URL the suite is configured with.
@@ -60,6 +63,7 @@ pub(crate) fn limits() -> Limits {
         max_archive_entry_bytes: 2_147_483_648,
         max_archive_decompressed_bytes: 34_359_738_368,
         max_archive_compression_ratio: 100,
+        max_record_bytes: 1_048_576,
     }
 }
 
@@ -70,6 +74,7 @@ pub(crate) fn archive_limits() -> ratatoskr_chatgpt_archive::ArchiveLimits {
         max_entry_bytes: 1_048_576,
         max_decompressed_bytes: 2_097_152,
         max_compression_ratio: 100,
+        max_record_bytes: 1_048_576,
     }
 }
 
@@ -138,7 +143,15 @@ impl DisposableDatabase {
     }
 }
 
+/// An archive of the synthetic schema: the entries and the file that names the schema.
 pub(crate) fn zip_of(entries: &[(&str, &[u8])]) -> Vec<u8> {
+    let mut entries = entries.to_vec();
+    entries.push((SYNTHETIC_MARKER, b"{}"));
+    archive_of(&entries)
+}
+
+/// An archive with exactly these entries, in this order.
+pub(crate) fn archive_of(entries: &[(&str, &[u8])]) -> Vec<u8> {
     let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     for (name, bytes) in entries {
         writer

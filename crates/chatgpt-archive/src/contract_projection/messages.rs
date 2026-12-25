@@ -3,8 +3,8 @@
 //! The contract's author role is closed to four values. A message whose provider
 //! role is internal or unknown cannot be attributed truthfully, so it is left out of
 //! the fact, one conversation warning records that it was, and its children are
-//! re-parented to the nearest represented ancestor. Part kinds that the contract has
-//! no lossless typed form for travel as provider parts, verbatim.
+//! re-parented to the nearest represented ancestor. Only prose leaves the archive: every
+//! other part is named by its kind and size.
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -268,8 +268,11 @@ async fn message_parts(
     transaction: &mut Tx<'_>,
     message_ids: &[Uuid],
 ) -> Result<BTreeMap<Uuid, Vec<AiContentPart>>, sqlx::Error> {
-    let rows: Vec<(Uuid, String, Value)> = sqlx::query_as(
-        "SELECT p.message_id, p.part_kind, p.payload
+    // The content of a part that stays here is not even read.
+    let rows: Vec<(Uuid, String, Option<Value>, i32)> = sqlx::query_as(
+        "SELECT p.message_id, p.part_kind,
+                CASE WHEN p.part_kind = 'text' THEN p.payload END,
+                octet_length(p.payload::text)
          FROM chatgpt_archive.content_parts p
          WHERE p.message_id = ANY($1)
            AND p.revision = (SELECT max(x.revision) FROM chatgpt_archive.content_parts x
@@ -280,27 +283,28 @@ async fn message_parts(
     .fetch_all(&mut **transaction)
     .await?;
     let mut parts: BTreeMap<Uuid, Vec<AiContentPart>> = BTreeMap::new();
-    for (message_id, kind, payload) in rows {
+    for (message_id, kind, payload, byte_size) in rows {
         parts
             .entry(message_id)
             .or_default()
-            .push(content_part(&kind, &payload));
+            .push(content_part(&kind, payload, byte_size));
     }
     Ok(parts)
 }
 
-/// Plain text becomes a text part. Every other shape has no lossless typed form in
-/// the contract, so it is carried verbatim as a provider part that consumers
-/// preserve and render generically.
-fn content_part(kind: &str, payload: &Value) -> AiContentPart {
-    if let (true, Value::String(text)) = (kind == "text", payload)
-        && let Ok(text) = AiText::parse(text)
+/// Plain text becomes a text part. Every other part stays in the archive and is named by a
+/// `withheld_part`: an image or a file, the reasoning of the model, the calls and the output of
+/// tools, the instructions that repeat in every conversation, and what the parser does not know,
+/// because a new kind of content can be any of these.
+fn content_part(kind: &str, payload: Option<Value>, byte_size: i32) -> AiContentPart {
+    if let Some(Value::String(text)) = payload
+        && let Ok(text) = AiText::parse(&text)
     {
         return AiContentPart::Text { text };
     }
     AiContentPart::Unknown(json!({
-        "part_kind": "provider_part",
-        "provider_part_kind": kind,
-        "payload": payload,
+        "part_kind": "withheld_part",
+        "source_kind": kind,
+        "byte_size": byte_size,
     }))
 }

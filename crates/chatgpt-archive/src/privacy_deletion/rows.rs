@@ -302,6 +302,21 @@ async fn repoint_surviving_provenance(
     .bind(exports)
     .execute(&mut **transaction)
     .await?;
+    // An export that only names a file is no evidence for its bytes.
+    sqlx::query(
+        "UPDATE chatgpt_archive.assets a
+         SET blob_ref = NULL, sha256_hex = NULL, byte_length = NULL, locally_backed_up = FALSE
+         WHERE a.sha256_hex IS NOT NULL
+           AND a.account_id IN (SELECT account_id FROM chatgpt_archive.exports
+                                WHERE id = ANY($1))
+           AND NOT EXISTS (SELECT 1 FROM chatgpt_archive.export_entity_observations o
+                           WHERE o.entity_kind = 'asset' AND o.entity_id = a.id
+                             AND o.content_digest = a.sha256_hex
+                             AND NOT (o.export_id = ANY($1)))",
+    )
+    .bind(exports)
+    .execute(&mut **transaction)
+    .await?;
     Ok(())
 }
 
@@ -341,20 +356,23 @@ async fn recompute_blob_sharing(
     Ok(())
 }
 
-/// Whether any row that still exists references this blob.
+/// Whether any row that still exists references the bytes of this blob.
+///
+/// The digest names the bytes. Two references to one digest can differ in the media type, for
+/// example when a file of one export is the raw archive of another.
 pub(super) async fn blob_is_referenced(
     transaction: &mut Tx<'_>,
     blob_ref: &serde_json::Value,
 ) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT EXISTS(
-           SELECT 1 FROM chatgpt_archive.exports WHERE blob_ref = $1
+           SELECT 1 FROM chatgpt_archive.exports WHERE blob_ref -> 'digest' = $1::jsonb -> 'digest'
            UNION ALL
-           SELECT 1 FROM chatgpt_archive.extracted_artifacts WHERE blob_ref = $1
+           SELECT 1 FROM chatgpt_archive.extracted_artifacts WHERE blob_ref -> 'digest' = $1::jsonb -> 'digest'
            UNION ALL
-           SELECT 1 FROM chatgpt_archive.assets WHERE blob_ref = $1
+           SELECT 1 FROM chatgpt_archive.assets WHERE blob_ref -> 'digest' = $1::jsonb -> 'digest'
            UNION ALL
-           SELECT 1 FROM chatgpt_archive.content_parts WHERE blob_ref = $1
+           SELECT 1 FROM chatgpt_archive.content_parts WHERE blob_ref -> 'digest' = $1::jsonb -> 'digest'
          )",
     )
     .bind(blob_ref)

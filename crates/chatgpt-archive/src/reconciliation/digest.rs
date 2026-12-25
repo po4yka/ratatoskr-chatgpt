@@ -125,6 +125,8 @@ fn part_kind_name(kind: &ContentPartKind) -> &'static str {
         ContentPartKind::Text => "text",
         ContentPartKind::ToolCall => "tool_call",
         ContentPartKind::ToolResult => "tool_result",
+        ContentPartKind::Thinking => "thinking",
+        ContentPartKind::Context => "context",
         ContentPartKind::Image => "image",
         ContentPartKind::File => "file",
         ContentPartKind::Unknown => "unknown",

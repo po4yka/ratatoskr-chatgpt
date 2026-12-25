@@ -28,7 +28,10 @@ fn selected_parser() -> ratatoskr_chatgpt_archive::ParserId {
         entries: Vec::new(),
         compressed_bytes: 0,
         decompressed_bytes: 0,
-        signals: BTreeSet::from(["conversations.json".to_owned()]),
+        signals: BTreeSet::from([
+            "conversations.json".to_owned(),
+            ratatoskr_chatgpt_archive::SYNTHETIC_MARKER.to_owned(),
+        ]),
     };
     match registry.select(&inventory, AcquisitionMode::ConsumerExport) {
         ParserSelection::Selected(parser) => parser,

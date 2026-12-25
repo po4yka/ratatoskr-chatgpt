@@ -117,7 +117,7 @@ impl PrivacyDeletionService {
         .await?;
         for (ordinal, encoded) in items {
             let reference: BlobRef = serde_json::from_value(encoded.clone())?;
-            // One transaction per blob, holding the tenant lock and then the digest lock from
+            // One transaction per blob, holding the tenant lock, the erasure gate and the digest lock from
             // the re-check until the erase and the item update commit. Every registrar of a
             // reference to this digest takes the same digest lock before it inserts its first
             // referencing row, so a reference either commits before the re-check, and the blob
@@ -125,6 +125,7 @@ impl PrivacyDeletionService {
             // (XR-021 CONTRACTS.md R2-07).
             let mut transaction = self.pool.begin().await?;
             lock_tenant(&mut transaction, durable.tenant_id).await?;
+            crate::blob_protocol::close_erasure_gate(&mut transaction).await?;
             crate::blob_protocol::blob_lock(&mut transaction, reference.digest.hex.as_str())
                 .await?;
             if rows::blob_is_referenced(&mut transaction, &encoded).await? {

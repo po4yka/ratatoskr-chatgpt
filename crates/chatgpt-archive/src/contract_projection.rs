@@ -7,8 +7,8 @@
 //! come only from [`AiConversation::compute_content_digest`], and the owner is the
 //! Platform user resolved by [`OwnerResolver`].
 //!
-//! The parsers are bound to a synthetic export schema. This projection is therefore
-//! verified only against synthetic fixtures and makes no claim about real exports.
+//! Conversations are projected one at a time, because together they can be larger than the
+//! memory of the process. This projection is verified only with synthetic exports.
 
 mod messages;
 mod reannounce;
@@ -120,30 +120,68 @@ pub(crate) async fn project_import_facts(
     };
     let (import, head_digest) = load_import(transaction, scope, owner).await?;
     let provenance = AiArchiveProvenance::from_import(&import);
-    let mut changed = project_candidates(transaction, scope, &provenance).await?;
-    changed.extend(conversation_candidates(transaction, scope, &provenance).await?);
-
-    let mut queue = Vec::new();
-    if scope.head == HeadPolicy::Always || !changed.is_empty() {
-        queue.push(Candidate {
+    let mut queue = FactQueue {
+        scope,
+        head: Some(Candidate {
             event: NormalizedArchiveEvent::archive_imported(&import)?,
             digest: head_digest,
-        });
+        }),
+        outcome: ProjectionOutcome::default(),
+    };
+    if scope.head == HeadPolicy::Always {
+        queue.push_head(transaction).await?;
     }
-    queue.extend(changed);
-    let mut outcome = ProjectionOutcome::default();
-    for candidate in queue {
-        if serialized_len(&candidate.event)? > scope.max_event_bytes {
-            outcome.too_large = outcome.too_large.saturating_add(1);
+    for project in project_candidates(transaction, scope, &provenance).await? {
+        queue.push(transaction, project).await?;
+    }
+    for row in messages::conversation_rows(transaction, scope.export_id).await? {
+        if let Some(conversation) = conversation_candidate(transaction, row, &provenance).await? {
+            queue.push(transaction, conversation).await?;
+        }
+    }
+    Ok(queue.outcome)
+}
+
+/// Enqueues facts in contract order: the head goes before the first other fact.
+struct FactQueue<'a> {
+    scope: &'a FactScope<'a>,
+    head: Option<Candidate>,
+    outcome: ProjectionOutcome,
+}
+
+impl FactQueue<'_> {
+    async fn push_head(&mut self, transaction: &mut Tx<'_>) -> Result<(), ProjectionError> {
+        match self.head.take() {
+            Some(head) => self.enqueue(transaction, head).await,
+            None => Ok(()),
+        }
+    }
+
+    async fn push(
+        &mut self,
+        transaction: &mut Tx<'_>,
+        candidate: Candidate,
+    ) -> Result<(), ProjectionError> {
+        self.push_head(transaction).await?;
+        self.enqueue(transaction, candidate).await
+    }
+
+    async fn enqueue(
+        &mut self,
+        transaction: &mut Tx<'_>,
+        candidate: Candidate,
+    ) -> Result<(), ProjectionError> {
+        if serialized_len(&candidate.event)? > self.scope.max_event_bytes {
+            self.outcome.too_large = self.outcome.too_large.saturating_add(1);
             tracing::warn!(
                 event_type = candidate.event.event_type,
                 "an ai_archive fact exceeds the event size limit and was not enqueued"
             );
-            continue;
+            return Ok(());
         }
         let placement = OutboxPlacement {
-            account_id: Some(scope.account_id),
-            export_id: Some(scope.export_id),
+            account_id: Some(self.scope.account_id),
+            export_id: Some(self.scope.export_id),
             deduplication_key: Some(format!(
                 "{}:{}:{}",
                 candidate.event.event_type,
@@ -154,10 +192,10 @@ pub(crate) async fn project_import_facts(
         if crate::Database::enqueue_normalized_event(transaction, &candidate.event, &placement)
             .await?
         {
-            outcome.enqueued += 1;
+            self.outcome.enqueued += 1;
         }
+        Ok(())
     }
-    Ok(outcome)
 }
 
 /// The size of the envelope exactly as the outbox row stores it and the pump relays it.
@@ -433,46 +471,42 @@ async fn conversation_fact(
     Ok((provenance, conversation))
 }
 
-async fn conversation_candidates(
+/// The fact of one conversation, or `None` when its content is what was announced last.
+async fn conversation_candidate(
     transaction: &mut Tx<'_>,
-    scope: &FactScope<'_>,
+    row: messages::ConversationRow,
     base: &AiArchiveProvenance,
-) -> Result<Vec<Candidate>, ProjectionError> {
-    let rows = messages::conversation_rows(transaction, scope.export_id).await?;
-    let mut candidates = Vec::new();
-    for row in rows {
-        let id = row.id;
-        let (provenance, conversation) = conversation_fact(transaction, row, base).await?;
-        let content_digest = conversation.content_digest.clone();
-        let previous = last_emitted_digest(
-            transaction,
-            id,
-            &[
-                "ai_archive.conversation.added.v1",
-                "ai_archive.conversation.updated.v1",
-            ],
-            &["payload", "conversation", "content_digest", "hex"],
-        )
-        .await?;
-        let event = match previous {
-            Some(hex) if hex == content_digest.hex.as_str() => continue,
-            Some(_) => NormalizedArchiveEvent::conversation_updated(&AiConversationUpdated {
-                import_provenance: provenance,
-                conversation,
-                extensions: Extensions::new(),
-            })?,
-            None => NormalizedArchiveEvent::conversation_added(&AiConversationAdded {
-                import_provenance: provenance,
-                conversation,
-                extensions: Extensions::new(),
-            })?,
-        };
-        candidates.push(Candidate {
-            event,
-            digest: content_digest,
-        });
-    }
-    Ok(candidates)
+) -> Result<Option<Candidate>, ProjectionError> {
+    let id = row.id;
+    let (provenance, conversation) = conversation_fact(transaction, row, base).await?;
+    let content_digest = conversation.content_digest.clone();
+    let previous = last_emitted_digest(
+        transaction,
+        id,
+        &[
+            "ai_archive.conversation.added.v1",
+            "ai_archive.conversation.updated.v1",
+        ],
+        &["payload", "conversation", "content_digest", "hex"],
+    )
+    .await?;
+    let event = match previous {
+        Some(hex) if hex == content_digest.hex.as_str() => return Ok(None),
+        Some(_) => NormalizedArchiveEvent::conversation_updated(&AiConversationUpdated {
+            import_provenance: provenance,
+            conversation,
+            extensions: Extensions::new(),
+        })?,
+        None => NormalizedArchiveEvent::conversation_added(&AiConversationAdded {
+            import_provenance: provenance,
+            conversation,
+            extensions: Extensions::new(),
+        })?,
+    };
+    Ok(Some(Candidate {
+        event,
+        digest: content_digest,
+    }))
 }
 
 /// The digest carried by the newest fact already queued for an aggregate, read at

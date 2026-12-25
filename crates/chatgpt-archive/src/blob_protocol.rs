@@ -5,9 +5,11 @@
 //! erases, and an import that stores identical bytes (a no-op because they exist) and registers
 //! a reference afterwards (XR-021 CONTRACTS.md R2-07).
 //!
-//! The lock key is `pg_advisory_xact_lock(hashtextextended('blob:' || <digest_hex>, 0))` in the
+//! The lock key of a digest is `pg_advisory_xact_lock(hashtextextended('blob:' || <digest_hex>, 0))` in the
 //! service's own database. The order is fixed: the tenant lock first, then digest locks in
-//! ascending digest order.
+//! ascending digest order. A streamed import registers more blobs in one transaction than the
+//! lock table of `PostgreSQL` holds, so it shares one erasure gate instead of the digest locks. An
+//! eraser takes the gate alone, between the tenant lock and its digest lock.
 //!
 //! - The eraser takes the digest lock, re-checks every reference column, and either keeps the
 //!   blob or erases it and records that, committing while it still holds the lock.
@@ -42,6 +44,35 @@ pub(crate) async fn blob_lock(
 ) -> Result<(), sqlx::Error> {
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('blob:' || $1::text, 0))")
         .bind(digest_hex)
+        .execute(&mut **transaction)
+        .await?;
+    Ok(())
+}
+
+/// Lets a transaction register any number of blobs without a lock for each: no blob is erased
+/// until it ends.
+///
+/// # Errors
+///
+/// Returns the database error when the lock cannot be taken.
+pub(crate) async fn share_erasure_gate(
+    transaction: &mut Transaction<'_, Postgres>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("SELECT pg_advisory_xact_lock_shared(hashtextextended('blob-erasure', 0))")
+        .execute(&mut **transaction)
+        .await?;
+    Ok(())
+}
+
+/// Waits until no streamed import registers blobs, and keeps a new one out.
+///
+/// # Errors
+///
+/// Returns the database error when the lock cannot be taken.
+pub(crate) async fn close_erasure_gate(
+    transaction: &mut Transaction<'_, Postgres>,
+) -> Result<(), sqlx::Error> {
+    sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('blob-erasure', 0))")
         .execute(&mut **transaction)
         .await?;
     Ok(())

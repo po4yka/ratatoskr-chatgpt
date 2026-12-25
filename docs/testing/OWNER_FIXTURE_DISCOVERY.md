@@ -95,9 +95,10 @@ line before commit, then run:
 build-gate -- cargo test --locked -p ratatoskr-chatgpt-archive --test golden_fixture_contract
 ```
 
-Do not broaden the real provider support matrix until a compiled parser golden also proves detector
-selection, unknown preservation, and conservative completeness for the admitted shape. The synthetic
-example currently committed documents the gate only and makes no real ChatGPT export support claim.
+The parser of the consumer export is written from public descriptions, and
+[`chatgpt-consumer-export.md`](../specs/chatgpt-consumer-export.md) names that evidence. Do not claim more
+until a compiled parser golden also proves detector selection, unknown preservation, and conservative
+completeness for the admitted shape. The synthetic example currently committed documents the gate only.
 
 ## 6. Dispose and audit privately
 

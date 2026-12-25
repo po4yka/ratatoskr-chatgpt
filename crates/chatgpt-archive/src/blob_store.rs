@@ -64,6 +64,9 @@ pub(crate) trait BlobBackend: core::fmt::Debug + Send + Sync {
     /// Erases the exact object named by `reference`.
     fn erase(&self, reference: BlobRef) -> BackendFuture<Result<(), BlobStoreError>>;
 
+    /// The private folder for bytes that are not published yet.
+    fn staging(&self) -> PathBuf;
+
     /// Writes one small file into the staging folder, removes it and says whether that worked.
     fn writable_probe(&self) -> BackendFuture<bool>;
 }
@@ -106,6 +109,11 @@ impl BlobStore {
         Ok(Self {
             backend: Arc::new(LocalFsBackend::new(root)?),
         })
+    }
+
+    /// The folder on the device of the store for bytes that are not published yet.
+    pub(crate) fn staging(&self) -> PathBuf {
+        self.backend.staging()
     }
 
     /// Whether the store can take bytes now: it writes one small file into the staging folder and
@@ -219,6 +227,10 @@ fn read_failure(error: std::io::Error) -> BlobStoreError {
 }
 
 impl BlobBackend for LocalFsBackend {
+    fn staging(&self) -> PathBuf {
+        self.root.join("staging")
+    }
+
     fn writable_probe(&self) -> BackendFuture<bool> {
         let staging = self.root.join("staging");
         Box::pin(async move {

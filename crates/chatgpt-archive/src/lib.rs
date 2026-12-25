@@ -13,9 +13,10 @@
 //! by per-tenant digest, and a durable resumable import state machine. Safe
 //! archive inspection and bounded extraction now preserve every accepted entry
 //! through immutable `BlobRefs`, while parser registration selects a supported
-//! version from structural evidence. A narrow synthetic archive parser produces
-//! deterministic, loss-aware conversation, project, Canvas, and asset evidence
-//! without claiming real-export support. Asset bytes remain usable only after
+//! version from structural evidence. The parser of the consumer export reads one
+//! record at a time and is written from public descriptions of its shape. A narrow
+//! synthetic archive parser produces deterministic, loss-aware conversation,
+//! project, Canvas, and asset evidence for tests. Asset bytes remain usable only after
 //! `BlobRef` verification and exact provider-declaration checks; anomalies remain
 //! quarantined without rendering or preview. The public reconciliation boundary
 //! then builds append-only revisions, non-destructive missing observations,
@@ -56,10 +57,12 @@ pub mod persistence;
 pub use persistence::{Database, PersistenceError};
 
 mod announced_subjects;
+mod chatgpt_export;
 mod contract_projection;
 pub mod deletion_ack;
 mod entity_versions;
 pub mod event_bus;
+mod export_store;
 mod initial_import;
 mod normalized_persist;
 pub mod outbox;
@@ -85,8 +88,8 @@ pub use parser_registry::{
 pub use synthetic_parser::{
     AssetAnomaly, AssetAvailability, AssetKind, ContentPartKind, InstructionKind, MessageRole,
     ParsedAsset, ParsedCanvasDocument, ParsedContentPart, ParsedConversation, ParsedConversations,
-    ParsedInstruction, ParsedMessage, ParsedProject, RawRecord, SYNTHETIC_PARSER_NAME,
-    SYNTHETIC_PARSER_VERSION, SYNTHETIC_SCHEMA_ID, SyntheticArchiveInput,
+    ParsedInstruction, ParsedMessage, ParsedProject, RawRecord, SYNTHETIC_MARKER,
+    SYNTHETIC_PARSER_NAME, SYNTHETIC_PARSER_VERSION, SYNTHETIC_SCHEMA_ID, SyntheticArchiveInput,
     SyntheticConversationsParser, SyntheticParserError,
 };
 

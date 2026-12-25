@@ -36,6 +36,7 @@ The names below stand after `RATATOSKR__`. A key without a default is optional u
 | `LIMITS__MAX_ARCHIVE_ENTRY_BYTES` | 2147483648 (2 GiB) | one entry, decompressed |
 | `LIMITS__MAX_ARCHIVE_DECOMPRESSED_BYTES` | 34359738368 (32 GiB) | all entries, decompressed |
 | `LIMITS__MAX_ARCHIVE_COMPRESSION_RATIO` | 100 | per entry |
+| `LIMITS__MAX_RECORD_BYTES` | 104857600 (100 MiB) | one conversation of an export; a larger one is skipped and reported |
 
 ## What a missing key turns off
 

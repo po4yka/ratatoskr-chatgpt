@@ -2,7 +2,7 @@
 
 use std::collections::BTreeSet;
 use std::fs::{File, OpenOptions};
-use std::io::{Read as _, Write as _};
+use std::io::{Read, Seek, Write as _};
 use std::path::{Path, PathBuf};
 
 use bytes::Bytes;
@@ -25,6 +25,8 @@ pub struct ArchiveLimits {
     pub max_decompressed_bytes: u64,
     /// Maximum declared per-entry decompression ratio.
     pub max_compression_ratio: u64,
+    /// Maximum bytes of one record that a streaming parser holds.
+    pub max_record_bytes: u64,
 }
 
 impl From<&crate::config::Limits> for ArchiveLimits {
@@ -35,6 +37,7 @@ impl From<&crate::config::Limits> for ArchiveLimits {
             max_entry_bytes: limits.max_archive_entry_bytes,
             max_decompressed_bytes: limits.max_archive_decompressed_bytes,
             max_compression_ratio: limits.max_archive_compression_ratio,
+            max_record_bytes: limits.max_record_bytes,
         }
     }
 }
@@ -282,6 +285,14 @@ fn inspect_zip(
     let file = File::open(path).map_err(|_| ArchiveIntakeError::EvidenceUnavailable)?;
     let mut archive =
         zip::ZipArchive::new(file).map_err(|_| ArchiveIntakeError::UnsupportedFormat)?;
+    inspect_opened(&mut archive, limits)
+}
+
+/// Checks the structure of an archive that is already open.
+pub(crate) fn inspect_opened<R: Read + Seek>(
+    archive: &mut zip::ZipArchive<R>,
+    limits: &ArchiveLimits,
+) -> Result<ArchiveInventory, ArchiveIntakeError> {
     if archive.len() > usize::try_from(limits.max_entries).unwrap_or(usize::MAX) {
         return Err(ArchiveIntakeError::LimitExceeded);
     }
@@ -436,8 +447,8 @@ fn extract_entries(
     Ok(artifacts)
 }
 
-fn decoded_entry_name<'a>(
-    entry: &'a zip::read::ZipFile<'_, File>,
+fn decoded_entry_name<'a, R: Read>(
+    entry: &'a zip::read::ZipFile<'_, R>,
 ) -> Result<std::borrow::Cow<'a, str>, ArchiveIntakeError> {
     // ZIP bit 11 requires UTF-8; the library can otherwise fall back to CP437.
     if entry.flags().as_u16() & 0x0800 != 0 {
@@ -459,7 +470,9 @@ fn decoded_entry_name<'a>(
         .map_err(|_| ArchiveIntakeError::UnsupportedFormat)
 }
 
-fn reject_special_file(entry: &zip::read::ZipFile<'_, File>) -> Result<(), ArchiveIntakeError> {
+fn reject_special_file<R: Read>(
+    entry: &zip::read::ZipFile<'_, R>,
+) -> Result<(), ArchiveIntakeError> {
     if let Some(mode) = entry.unix_mode() {
         let kind = mode & 0o170_000;
         if kind != 0 && kind != 0o100_000 && kind != 0o040_000 {
@@ -509,14 +522,19 @@ fn normalize_path(name: &str) -> Result<String, ArchiveIntakeError> {
         .split(['/', '\\'])
         .filter(|part| !part.is_empty() && *part != ".")
         .collect();
-    if parts.is_empty() || parts.iter().any(|part| part.contains(':')) {
+    // A provider keeps the name that a person gave a file, and that can hold a colon. Only a drive
+    // prefix names another place. No name of an entry ever becomes a path of this service.
+    let drive = parts
+        .first()
+        .is_some_and(|part| part.as_bytes().get(1) == Some(&b':'));
+    if parts.is_empty() || drive {
         return Err(ArchiveIntakeError::UnsafePath);
     }
     Ok(parts.join("/"))
 }
 
-fn classify_prefix(
-    entry: &mut zip::read::ZipFile<'_, File>,
+fn classify_prefix<R: Read>(
+    entry: &mut zip::read::ZipFile<'_, R>,
 ) -> Result<EntryKind, ArchiveIntakeError> {
     let mut prefix = [0_u8; 512];
     let read = entry

@@ -21,14 +21,15 @@ The PostgreSQL schema `chatgpt_archive`, which only this service writes.
 | Delivery | `outbox_events`, `inbox`, `announced_subjects`, `tombstones` |
 | Operator work | `privacy_deletion_requests`, `privacy_deletion_items`, `privacy_deletion_audits`, `reparse_runs`, `parser_migration_reports` |
 
-No code writes `assets`, `raw_records`, `message_relations` or `tombstones` yet.
+No code writes `raw_records`, `message_relations` or `tombstones` yet.
 
 `inbox` is the table of `ratatoskr-service-runtime`, copied without a change. The outbox is this service's own.
 
 ## Rules that the schema enforces
 
 - An export has an account that is never null, a known acquisition mode, the blob reference of the original, a SHA-256 digest that is unique within the account, the byte length, and separate receive and import-start times. Two accounts can hold the same digest.
-- An import run admits exactly the states of [import-state.md](import-state.md). It can exist before its export row, gets its digest and length at `hashed`, and needs no parser version before parsing.
+- An import run admits exactly the states of [import-state.md](import-state.md). It can exist before its export row, gets its digest and length at `hashed`, and needs no parser version before parsing. It counts its attempts and holds the time of the next one.
+- A file id names one asset of an account.
 - `outbox_events.event_type` is a closed list: the operation report, the eight `ai_archive.*` facts and the stream erasure command.
 - Deletion, reparse and parser migration rows carry a tenant and correlation ids, unique keys against repeated work and closed status values.
 
