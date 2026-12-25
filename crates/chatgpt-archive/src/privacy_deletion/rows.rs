@@ -188,13 +188,6 @@ async fn delete_scoped_rows(
     ] {
         delete_uuid_category(transaction, request_id, category, query).await?;
     }
-    delete_i64_category(
-        transaction,
-        request_id,
-        "inbox_event",
-        "DELETE FROM chatgpt_archive.inbox_events WHERE id = ANY($1)",
-    )
-    .await?;
     let outbox_ids = i64_item_ids(transaction, request_id, "outbox_event").await?;
     let dropped = drop_published_fact_rows(transaction, &outbox_ids, &exports).await?;
     repoint_surviving_provenance(transaction, &exports).await?;
@@ -551,20 +544,6 @@ async fn i64_item_ids(
                 .map_err(|_| PrivacyDeletionError::InvalidInventory)
         })
         .collect()
-}
-
-async fn delete_i64_category(
-    transaction: &mut Tx<'_>,
-    request_id: Uuid,
-    category: &str,
-    query: &'static str,
-) -> Result<(), PrivacyDeletionError> {
-    let ids = i64_item_ids(transaction, request_id, category).await?;
-    sqlx::query(query)
-        .bind(ids)
-        .execute(&mut **transaction)
-        .await?;
-    Ok(())
 }
 
 /// The survivors of this deletion: retained records whose latest fact names an archive it deletes.

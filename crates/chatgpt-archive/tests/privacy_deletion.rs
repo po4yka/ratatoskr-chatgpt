@@ -153,9 +153,6 @@ async fn deletion_inventory_enumerates_complete_scope() -> Result<(), Box<dyn st
         .bind(artifact_id).bind(export_id).bind(serde_json::to_value(&extracted)?)
         .bind(extracted.digest.hex.as_str()).bind(i64::try_from(extracted.length_bytes)?)
         .execute(database.pool()).await?;
-    sqlx::query("INSERT INTO chatgpt_archive.inbox_events (source, event_type, event_key, tenant_id, export_id, payload) VALUES ('fixture', 'fixture.received.v1', $1, $2, $3, $4)")
-        .bind(format!("inbox-{tenant_id}")).bind(tenant_id).bind(export_id).bind(serde_json::json!({"private":"content"}))
-        .execute(database.pool()).await?;
     sqlx::query("INSERT INTO chatgpt_archive.outbox_events (event_type, aggregate_id, tenant_id, export_id, payload) VALUES ('ai_archive.conversation.added.v1', $1, $2, $3, $4)")
         .bind(conversation_id).bind(tenant_id).bind(export_id).bind(serde_json::json!({"private":"content"}))
         .execute(database.pool()).await?;
@@ -186,7 +183,6 @@ async fn deletion_inventory_enumerates_complete_scope() -> Result<(), Box<dyn st
         ("extracted_artifact".to_owned(), 1),
         ("extracted_artifact_blob".to_owned(), 1),
         ("import_run".to_owned(), 1),
-        ("inbox_event".to_owned(), 1),
         ("message".to_owned(), 2),
         ("message_relation".to_owned(), 1),
         ("outbox_event".to_owned(), 1),

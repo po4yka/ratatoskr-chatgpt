@@ -13,6 +13,10 @@
 #[path = "common/database.rs"]
 mod database;
 #[path = "common/service.rs"]
+#[allow(
+    dead_code,
+    reason = "the shared service helper offers more than this test uses"
+)]
 mod service;
 
 use database::DisposableDatabase;
@@ -39,10 +43,21 @@ mod reqwestless {
             .map_err(|error| format!("the blocking probe task failed: {error}"))?
     }
 
-    pub(crate) async fn probe_ready(port: u16) -> Result<Status, String> {
-        tokio::task::spawn_blocking(move || request(port, "/health/ready"))
-            .await
-            .map_err(|error| format!("the blocking probe task failed: {error}"))?
+    /// The readiness once it is 200, or the last answer after 20 seconds: the service listens
+    /// before the first probe of every task ended.
+    pub(crate) async fn await_ready(port: u16) -> Result<Status, String> {
+        tokio::task::spawn_blocking(move || {
+            let start = std::time::Instant::now();
+            loop {
+                let answer = request(port, "/health/ready")?;
+                if answer.code == 200 || start.elapsed() > Duration::from_secs(20) {
+                    return Ok(answer);
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        })
+        .await
+        .map_err(|error| format!("the blocking probe task failed: {error}"))?
     }
 
     /// One raw request with an arbitrary method, target and body; `GET /` style probing for any
@@ -130,11 +145,23 @@ async fn boot_serves_health_and_logs_structured_lines() -> Result<(), Box<dyn st
     let json = serde_json::from_str::<serde_json::Value>(&live.body)?;
     assert_eq!(json.get("state").and_then(|s| s.as_str()), Some("live"));
 
-    let ready = reqwestless::probe_ready(service.admin_port).await?;
+    let ready = reqwestless::await_ready(service.admin_port).await?;
     assert_eq!(ready.code, 200, "no database configured means ready");
     let json =
         serde_json::from_str::<serde_json::Value>(&ready.body).expect("ready body must be JSON");
     assert_eq!(json.get("state").and_then(|s| s.as_str()), Some("ready"));
+
+    let checks: Vec<_> = json["checks"]
+        .as_array()
+        .ok_or("no checks")?
+        .iter()
+        .filter_map(|check| check["name"].as_str())
+        .collect();
+    assert_eq!(
+        checks,
+        ["blob_store", "drain", "startup"],
+        "a part that is not configured has no check"
+    );
 
     // Structured output: every stdout line so far parses as JSON with a level.
     let mut seen_startup_line = false;
@@ -275,7 +302,7 @@ async fn receipt_and_operator_planes_are_separate_listeners()
             "{operator_route} is never served on the receipt listener"
         );
     }
-    let ready = status_of(reqwestless::probe_ready(admin_port).await)?;
+    let ready = status_of(reqwestless::await_ready(admin_port).await)?;
     assert_eq!(ready.code, 200, "the operator listener serves readiness");
 
     let capability_on_operator =

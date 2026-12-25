@@ -10,9 +10,9 @@
 //! SIGTERM or SIGINT, drain within the configured bound, shut telemetry down,
 //! exit 0.
 
-mod deletion_acks;
 mod lifecycle_commands;
 mod listeners;
+mod workers;
 
 pub use lifecycle_commands::main_result;
 
@@ -35,9 +35,14 @@ use ratatoskr_chatgpt_archive::receipt::auth::ConfigTenantAuthenticator;
 use ratatoskr_chatgpt_archive::receipt::http::{ReceiptApiState, router as receipt_router};
 use ratatoskr_chatgpt_archive::receipt::pg::PostgresReceiptRepository;
 use ratatoskr_chatgpt_archive::reparse::ReparseError;
-use ratatoskr_chatgpt_archive::{ArchiveReceiver, BlobStore, ParserId, init_telemetry};
-use secrecy::ExposeSecret as _;
+use ratatoskr_chatgpt_archive::{
+    ArchiveReceiver, BlobStore, InitialImportWorker, ParserId, ParserRegistry, init_telemetry,
+};
+use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
+
+use crate::listeners::Planes;
+use crate::workers::{EventBus, Workers};
 
 /// Parsed `reparse` operator command.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -485,14 +490,15 @@ pub enum ServiceError {
     /// The compiled runtime parser set was internally inconsistent.
     #[error("runtime parser registry failed")]
     ParserRegistry(#[from] ratatoskr_chatgpt_archive::RegistryError),
-    /// The archive event publisher met a row it can never deliver and stopped. The
-    /// service reports not ready and exits instead of serving with events stuck.
-    #[error("the archive event publisher stopped on a row it cannot deliver")]
-    EventPublisherStopped,
-    /// The consumer of Knowledge's deletion acknowledgements stopped without a shutdown request.
-    /// The service exits instead of serving with tombstones that can never be acknowledged.
-    #[error("the deletion acknowledgement consumer stopped without a shutdown request")]
-    DeletionAckConsumerStopped,
+    /// The requests in flight did not end within the shutdown limit.
+    #[error("the listeners did not stop within the shutdown limit")]
+    ListenerDrain,
+    /// A background task did not finish within the shutdown limit and was aborted.
+    #[error("a background task did not stop within the shutdown limit")]
+    TaskDrain(#[from] ratatoskr_service_runtime::DrainError),
+    /// The supervisor of the background tasks panicked.
+    #[error("the supervisor of the background tasks stopped")]
+    Supervisor(#[source] tokio::task::JoinError),
 }
 
 /// Resolves when SIGINT or SIGTERM arrives.
@@ -528,147 +534,6 @@ async fn shutdown_signal() {
     }
 }
 
-/// Runs bounded publication passes until the owning service starts shutdown.
-///
-/// A broker that is down or refusing keeps the loop alive and the readiness check
-/// failing. A row the publisher can never deliver (an event type or document this
-/// service does not produce) stops the loop for good: readiness goes false, the
-/// service is told through `fatal`, and it exits non-zero instead of serving.
-async fn archive_event_loop(
-    outbox: ArchiveEventOutbox,
-    endpoint: String,
-    nkey_seed_path: std::path::PathBuf,
-    ready: Arc<std::sync::atomic::AtomicBool>,
-    fatal: tokio::sync::watch::Sender<bool>,
-    mut stopped: tokio::sync::watch::Receiver<bool>,
-) {
-    loop {
-        if *stopped.borrow() {
-            break;
-        }
-        let pass = outbox
-            .publish_pending_once(&endpoint, &nkey_seed_path)
-            .await;
-        ready.store(pass.is_ok(), std::sync::atomic::Ordering::Release);
-        if let Err(error) = &pass {
-            metrics::counter!("chatgpt_archive_operation_report_publications_total", "outcome" => "failed")
-                .increment(1);
-            if error.is_fatal() {
-                tracing::error!(%error, "the archive event publisher cannot continue");
-                let _ = fatal.send(true);
-                break;
-            }
-        }
-        tokio::select! {
-            () = tokio::time::sleep(Duration::from_secs(2)) => {},
-            changed = stopped.changed() => {
-                if changed.is_err() || *stopped.borrow() {
-                    break;
-                }
-            }
-        }
-    }
-    // Flush what the connection still holds before the service exits.
-    outbox.close().await;
-}
-
-async fn initial_import_loop(
-    worker: ratatoskr_chatgpt_archive::InitialImportWorker,
-    ready: Arc<std::sync::atomic::AtomicBool>,
-    mut stopped: tokio::sync::watch::Receiver<bool>,
-) {
-    loop {
-        if *stopped.borrow() {
-            return;
-        }
-        let pass_ready = worker.process_pending_once().await.is_ok();
-        ready.store(pass_ready, std::sync::atomic::Ordering::Release);
-        if !pass_ready {
-            metrics::counter!("chatgpt_archive_import_passes_total", "outcome" => "failed")
-                .increment(1);
-        }
-        tokio::select! {
-            () = tokio::time::sleep(Duration::from_millis(250)) => {},
-            changed = stopped.changed() => {
-                if changed.is_err() || *stopped.borrow() {
-                    return;
-                }
-            }
-        }
-    }
-}
-
-fn register_flag_check(
-    state: &RuntimeState,
-    name: &str,
-    ready: Arc<std::sync::atomic::AtomicBool>,
-    unavailable: &'static str,
-) {
-    state.register_check(name, move || {
-        let ready = Arc::clone(&ready);
-        async move {
-            ready
-                .load(std::sync::atomic::Ordering::Acquire)
-                .then_some(())
-                .ok_or_else(|| unavailable.to_owned())
-        }
-    });
-}
-
-fn start_initial_import_worker(
-    database: &Database,
-    blob: &BlobStore,
-    config: &Config,
-    state: &RuntimeState,
-    stopped: tokio::sync::watch::Receiver<bool>,
-) -> Result<tokio::task::JoinHandle<()>, ServiceError> {
-    let ready = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    register_flag_check(
-        state,
-        "initial_import_worker",
-        Arc::clone(&ready),
-        "initial import worker unavailable",
-    );
-    let registry = Arc::new(ratatoskr_chatgpt_archive::ParserRegistry::runtime()?);
-    let worker = ratatoskr_chatgpt_archive::InitialImportWorker::new(
-        database.pool().clone(),
-        blob.clone(),
-        registry,
-        (&config.limits).into(),
-    )
-    .with_platform_users(config.receipt.platform_accounts.clone())
-    .with_max_event_bytes(config.receipt.max_event_bytes);
-    Ok(tokio::spawn(initial_import_loop(worker, ready, stopped)))
-}
-
-fn start_operation_reporter(
-    database: &Database,
-    config: &Config,
-    state: &RuntimeState,
-    fatal: tokio::sync::watch::Sender<bool>,
-    stopped: tokio::sync::watch::Receiver<bool>,
-) -> Option<tokio::task::JoinHandle<()>> {
-    let (endpoint, nkey_seed_path) = (
-        config.receipt.event_bus_url.as_ref()?,
-        config.receipt.event_bus_nkey_seed_path.as_ref()?,
-    );
-    let ready = Arc::new(std::sync::atomic::AtomicBool::new(false));
-    register_flag_check(
-        state,
-        "operation_report_publisher",
-        Arc::clone(&ready),
-        "archive event publisher unavailable",
-    );
-    Some(tokio::spawn(archive_event_loop(
-        ArchiveEventOutbox::new(database.pool().clone()).with_tombstone_resend(config.tombstone),
-        endpoint.expose_secret().to_owned(),
-        nkey_seed_path.clone(),
-        ready,
-        fatal,
-        stopped,
-    )))
-}
-
 /// Runs the service to completion.
 ///
 /// # Errors
@@ -687,12 +552,6 @@ pub async fn run(config: &Config) -> Result<(), ServiceError> {
     );
 
     let state = Arc::new(RuntimeState::new());
-    let (shutdown_tx, shutdown_rx) = tokio::sync::watch::channel(false);
-    let (fatal_tx, fatal_rx) = tokio::sync::watch::channel(false);
-    let publisher_stopped = fatal_tx.subscribe();
-    let mut outbox_task = None;
-    let mut import_task = None;
-    let mut ack_task = None;
 
     // Prepare the archive root before anything can write into it.
     let root = config
@@ -701,6 +560,15 @@ pub async fn run(config: &Config) -> Result<(), ServiceError> {
         .clone()
         .ok_or(ServiceError::MissingBlobRoot)?;
     let blob = BlobStore::new(&root)?;
+    let drain_limit = Duration::from_millis(config.limits.shutdown_timeout_ms);
+    let mut workers = Workers {
+        blob_store: blob.clone(),
+        database: None,
+        importer: None,
+        event_bus: None,
+        readiness: state.tasks(),
+        drain_limit,
+    };
 
     // Durable receipt needs a database and a staging location; without
     // either, the receipt surface does not mount, no receipt listener is
@@ -709,113 +577,84 @@ pub async fn run(config: &Config) -> Result<(), ServiceError> {
     if config.storage.database_url.is_some() {
         let database = Arc::new(Database::connect(&config.storage, &config.limits).await?);
         database.apply_schema().await?;
-        {
-            let probe = Arc::clone(&database);
-            state.register_check("database", move || {
-                let probe = Arc::clone(&probe);
-                async move { probe.ping().await.map_err(|error| error.to_string()) }
-            });
-        }
-
         if let Some(staging_root) = config.storage.receipt_staging_root.clone() {
-            let repository = PostgresReceiptRepository::new(database.pool().clone(), blob.clone());
-            let receiver = ArchiveReceiver::new(
-                blob.clone(),
-                Arc::new(repository),
-                staging_root,
-                config.limits.max_archive_bytes,
-            )?;
-            let swept = receiver.sweep_interrupted().await;
-            if swept > 0 {
-                tracing::info!(runs = swept, "swept interrupted import runs");
-            }
-            let authenticator = Arc::new(ConfigTenantAuthenticator::from_config(&config.receipt));
-            receipt_routes = Some(receipt_router(Arc::new(
-                ReceiptApiState::new_with_platform_account_ids(
-                    receiver,
-                    authenticator,
-                    &config.receipt.platform_accounts,
-                ),
-            )));
-
-            import_task = Some(start_initial_import_worker(
-                &database,
-                &blob,
-                config,
-                &state,
-                shutdown_rx.clone(),
-            )?);
+            receipt_routes = Some(receipt_plane(config, &database, &blob, staging_root).await?);
+            workers.importer = Some(importer(config, &database, &blob)?);
         }
-
-        outbox_task = start_operation_reporter(
-            &database,
-            config,
-            &state,
-            fatal_tx.clone(),
-            shutdown_rx.clone(),
-        );
-        ack_task = deletion_acks::start(
-            &database,
-            config,
-            &state,
-            fatal_tx.clone(),
-            shutdown_rx.clone(),
-        );
+        workers.event_bus = event_bus(config, &database);
+        workers.database = Some(database);
     }
 
     let operator_app = admin_router(Arc::clone(&state), move || metrics_handle.render());
-    listeners::serve_planes(
+    let planes = Planes::bind(
         (config.admin.listen_address, operator_app),
         receipt_routes.map(|routes| (config.receipt.listen_address, routes)),
-        listeners::Stop {
-            trigger: shutdown_tx,
-            observed: shutdown_rx,
-            fatal: fatal_rx,
-        },
     )
     .await?;
 
-    finish_background_tasks(
-        Duration::from_millis(config.limits.shutdown_timeout_ms),
-        [outbox_task, import_task],
-        ack_task,
-        &publisher_stopped,
-    )
-    .await
-}
-
-/// Waits for the background tasks and turns a task that stopped on its own into the service's
-/// exit error.
-async fn finish_background_tasks(
-    bound: Duration,
-    tasks: [Option<tokio::task::JoinHandle<()>>; 2],
-    ack_task: Option<deletion_acks::AckTask>,
-    publisher_stopped: &tokio::sync::watch::Receiver<bool>,
-) -> Result<(), ServiceError> {
-    let (ack_handle, ack_failed) = match ack_task {
-        Some(task) => (Some(task.handle), Some(task.failed)),
-        None => (None, None),
-    };
-    let [outbox_task, import_task] = tasks;
-    await_background_tasks(bound, [outbox_task, import_task, ack_handle]).await;
-
-    if ack_failed.is_some_and(|failed| failed.load(std::sync::atomic::Ordering::Acquire)) {
-        return Err(ServiceError::DeletionAckConsumerStopped);
-    }
-    if *publisher_stopped.borrow() {
-        return Err(ServiceError::EventPublisherStopped);
-    }
+    let shutdown = CancellationToken::new();
+    let tasks = tokio::spawn(workers.run(shutdown.clone()));
+    state.mark_startup_complete();
+    let served = planes.serve(state, drain_limit).await;
+    // The listeners stopped first, so no request waits for a task that ends here.
+    shutdown.cancel();
+    let drained = tasks.await.map_err(ServiceError::Supervisor)?;
+    served?;
+    drained?;
     Ok(())
 }
 
-/// Gives each background task the shutdown bound to finish its current pass.
-async fn await_background_tasks(
-    bound: Duration,
-    tasks: impl IntoIterator<Item = Option<tokio::task::JoinHandle<()>>>,
-) {
-    for task in tasks.into_iter().flatten() {
-        let _ = tokio::time::timeout(bound, task).await;
+/// The receipt routes, after the receipts that an earlier process left unfinished are settled.
+async fn receipt_plane(
+    config: &Config,
+    database: &Database,
+    blob: &BlobStore,
+    staging_root: PathBuf,
+) -> Result<axum::Router, ServiceError> {
+    let repository = PostgresReceiptRepository::new(database.pool().clone(), blob.clone());
+    let receiver = ArchiveReceiver::new(
+        blob.clone(),
+        Arc::new(repository),
+        staging_root,
+        config.limits.max_archive_bytes,
+    )?;
+    let swept = receiver.sweep_interrupted().await;
+    if swept > 0 {
+        tracing::info!(runs = swept, "swept interrupted import runs");
     }
+    let authenticator = Arc::new(ConfigTenantAuthenticator::from_config(&config.receipt));
+    Ok(receipt_router(Arc::new(
+        ReceiptApiState::new_with_platform_account_ids(
+            receiver,
+            authenticator,
+            &config.receipt.platform_accounts,
+        ),
+    )))
+}
+
+fn importer(
+    config: &Config,
+    database: &Database,
+    blob: &BlobStore,
+) -> Result<InitialImportWorker, ServiceError> {
+    Ok(InitialImportWorker::new(
+        database.pool().clone(),
+        blob.clone(),
+        Arc::new(ParserRegistry::runtime()?),
+        (&config.limits).into(),
+    )
+    .with_platform_users(config.receipt.platform_accounts.clone())
+    .with_max_event_bytes(config.receipt.max_event_bytes))
+}
+
+fn event_bus(config: &Config, database: &Database) -> Option<EventBus> {
+    Some(EventBus {
+        endpoint: config.receipt.event_bus_url.clone()?,
+        nkey_seed_path: config.receipt.event_bus_nkey_seed_path.clone()?,
+        relay: ArchiveEventOutbox::new(database.pool().clone())
+            .with_tombstone_resend(config.tombstone),
+        pool: database.pool().clone(),
+    })
 }
 
 /// Exports one configured tenant selection without starting the HTTP service.

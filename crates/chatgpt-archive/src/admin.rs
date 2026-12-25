@@ -8,6 +8,7 @@
 //! made from stale data.
 
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::telemetry::{GIT_SHA, ROLE, RUST_VERSION, SERVICE_NAME, VERSION};
 use axum::extract::State;
@@ -15,108 +16,88 @@ use axum::http::{HeaderValue, StatusCode, header};
 use axum::response::{IntoResponse, Response};
 use axum::routing::get;
 use axum::{Json, Router};
+use ratatoskr_service_runtime::ComponentState;
+
 /// The Prometheus text exposition format the `metrics` crate renders.
 const PROMETHEUS_CONTENT_TYPE: &str = "text/plain; version=0.0.4";
 
-/// The future one readiness check resolves to.
-type CheckFuture = std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), String>> + Send>>;
-
-/// The stored shape of one registered check.
-type CheckFn = Arc<dyn Fn() -> CheckFuture + Send + Sync>;
-
-/// One registered readiness check.
-struct CheckEntry {
-    name: String,
-    run: CheckFn,
-}
-
-impl CheckEntry {
-    /// A cheap clone of the handle: the name is small and the closure is
-    /// shared through `Arc`.
-    fn clone_handle(&self) -> Self {
-        Self {
-            name: self.name.clone(),
-            run: Arc::clone(&self.run),
-        }
-    }
-}
-
-/// The readiness facts a served process owns.
-#[derive(Default)]
+/// The facts that readiness is computed from: the startup, the drain and every task of the process.
+#[derive(Debug, Default)]
 pub struct RuntimeState {
-    checks: std::sync::Mutex<Vec<CheckEntry>>,
-}
-
-impl core::fmt::Debug for RuntimeState {
-    fn fmt(&self, formatter: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        formatter
-            .debug_struct("RuntimeState")
-            .finish_non_exhaustive()
-    }
+    startup_complete: AtomicBool,
+    draining: AtomicBool,
+    tasks: ratatoskr_service_runtime::Readiness,
 }
 
 /// One named readiness check result. Name-sorted in the response body, so two
 /// consecutive bodies are byte-identical when nothing changes.
 #[derive(Debug, serde::Serialize)]
 pub struct CheckReport {
-    /// The check's stable name.
+    /// `startup`, `drain` or the name of a task.
     pub name: String,
-    /// `ok` | `failed`.
+    /// `pass` | `fail`.
     pub state: &'static str,
+    /// Why the check fails: a fixed class and never the text of an error, which can carry a host
+    /// or a password.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub reason: Option<&'static str>,
+}
+
+impl CheckReport {
+    /// A check that fails for `reason`, or passes without one.
+    fn new(name: impl Into<String>, reason: Option<&'static str>) -> Self {
+        Self {
+            name: name.into(),
+            state: if reason.is_none() { "pass" } else { "fail" },
+            reason,
+        }
+    }
 }
 
 impl RuntimeState {
-    /// Creates a runtime state with no checks registered yet.
+    /// A process that serves nothing yet: it is live and not ready.
     #[must_use]
     pub fn new() -> Self {
         Self::default()
     }
 
-    /// Registers one async readiness check under a stable name. Names should
-    /// be bounded-cardinality facts such as `database`, never request data.
-    pub fn register_check<F, Fut>(&self, name: &str, check: F)
-    where
-        F: Fn() -> Fut + Send + Sync + 'static,
-        Fut: std::future::Future<Output = Result<(), String>> + Send + 'static,
-    {
-        let run = move || {
-            let fut = check();
-            Box::pin(fut) as CheckFuture
-        };
-        // A poisoned lock means a check panicked mid-report; refusing to
-        // register would hide a dependency behind a mutex, so the entry is
-        // simply dropped from a dead registry rather than unwrapped.
-        if let Ok(mut entries) = self.checks.lock() {
-            entries.push(CheckEntry {
-                name: name.to_owned(),
-                run: Arc::new(run),
-            });
-        }
+    /// Where the tasks of the process report. The readiness route only reads this and opens no
+    /// connection, so a health check cannot finish off a saturated pool.
+    #[must_use]
+    pub fn tasks(&self) -> ratatoskr_service_runtime::Readiness {
+        self.tasks.clone()
     }
 
-    /// Runs every registered check in name order.
-    async fn run_checks(&self) -> Vec<CheckReport> {
-        let entries = match self.checks.lock() {
-            Ok(guard) => guard
-                .iter()
-                .map(CheckEntry::clone_handle)
-                .collect::<Vec<_>>(),
-            Err(poisoned) => poisoned
-                .into_inner()
-                .iter()
-                .map(CheckEntry::clone_handle)
-                .collect::<Vec<_>>(),
-        };
-        let mut reports = Vec::with_capacity(entries.len());
-        for entry in entries {
-            let outcome = (entry.run)().await;
-            reports.push(CheckReport {
-                name: entry.name,
-                state: if outcome.is_ok() { "ok" } else { "failed" },
-            });
-        }
-        reports.sort_by(|left, right| left.name.cmp(&right.name));
-        reports
+    /// Every configured listener is bound and every task is started.
+    pub fn mark_startup_complete(&self) {
+        self.startup_complete.store(true, Ordering::Release);
+    }
+
+    /// The shutdown began. Readiness fails at once, and the listeners stay open for the drain.
+    pub fn begin_draining(&self) {
+        self.draining.store(true, Ordering::Release);
+    }
+
+    /// Every check, sorted by name.
+    fn checks(&self) -> Vec<CheckReport> {
+        let started = self.startup_complete.load(Ordering::Acquire);
+        let draining = self.draining.load(Ordering::Acquire);
+        let mut checks = vec![
+            CheckReport::new("drain", draining.then_some("shutdown_requested")),
+            CheckReport::new("startup", (!started).then_some("startup_incomplete")),
+        ];
+        checks.extend(self.tasks.components().into_iter().map(|(name, state)| {
+            CheckReport::new(
+                name,
+                match state {
+                    ComponentState::Ready => None,
+                    ComponentState::Down(reason) => Some(reason),
+                    _ => Some("unknown"),
+                },
+            )
+        }));
+        checks.sort_unstable_by(|left, right| left.name.cmp(&right.name));
+        checks
     }
 }
 
@@ -154,10 +135,10 @@ async fn live() -> Json<Liveness> {
     })
 }
 
-/// Route new work to me: every registered check must pass.
+/// Route new work to me: every check must pass.
 async fn ready(State(state): State<Arc<AdminState>>) -> (StatusCode, Json<Readiness>) {
-    let checks = state.runtime.run_checks().await;
-    let ready = checks.iter().all(|check| check.state == "ok");
+    let checks = state.runtime.checks();
+    let ready = checks.iter().all(|check| check.reason.is_none());
     let status = if ready {
         StatusCode::OK
     } else {

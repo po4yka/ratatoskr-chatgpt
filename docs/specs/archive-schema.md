@@ -18,10 +18,12 @@ The PostgreSQL schema `chatgpt_archive`, which only this service writes.
 | Receipt | `accounts`, `exports`, `import_runs`, `platform_operation_imports` |
 | Normalized | `projects`, `conversations`, `messages`, `message_relations`, `content_parts`, `assets`, `revisions` |
 | Evidence | `raw_records`, `extracted_artifacts`, `export_entity_observations`, `entity_versions`, `completeness_reports` |
-| Delivery | `outbox_events`, `inbox_events`, `announced_subjects`, `tombstones` |
+| Delivery | `outbox_events`, `inbox`, `announced_subjects`, `tombstones` |
 | Operator work | `privacy_deletion_requests`, `privacy_deletion_items`, `privacy_deletion_audits`, `reparse_runs`, `parser_migration_reports` |
 
-No code writes `assets`, `raw_records`, `message_relations`, `tombstones` or `inbox_events` yet.
+No code writes `assets`, `raw_records`, `message_relations` or `tombstones` yet.
+
+`inbox` is the table of `ratatoskr-service-runtime`, copied without a change. The outbox is this service's own.
 
 ## Rules that the schema enforces
 
@@ -42,4 +44,4 @@ No code writes `assets`, `raw_records`, `message_relations`, `tombstones` or `in
 
 After a deletion only these stay: internal request and subject ids, the scope, the parser identity where it applies, category counts, times, correlation ids, the outcome, non-sensitive error codes, and the `BlobRef` of a content-free evidence document. Message text, titles, file names, raw payloads, external account references, source digests and source blob references are never kept.
 
-Tests: `crates/chatgpt-archive/tests/persistence_schema.rs`, `crates/chatgpt-archive/tests/announced_subjects.rs`.
+Tests: `crates/chatgpt-archive/tests/persistence_schema.rs`, `crates/chatgpt-archive/tests/messaging_tables.rs`, `crates/chatgpt-archive/tests/announced_subjects.rs`.

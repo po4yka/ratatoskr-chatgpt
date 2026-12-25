@@ -353,18 +353,17 @@ CREATE TABLE IF NOT EXISTS chatgpt_archive.announced_subjects (
     PRIMARY KEY (subject_kind, subject_id, owner_ref)
 );
 
--- Inbox deduplication: event identity seen from other bounded contexts.
-CREATE TABLE IF NOT EXISTS chatgpt_archive.inbox_events (
-    id            BIGINT GENERATED ALWAYS AS IDENTITY PRIMARY KEY,
-    source        TEXT NOT NULL,
-    event_type    TEXT NOT NULL,
-    event_key     TEXT NOT NULL,
-    tenant_id     UUID,
-    export_id     UUID REFERENCES chatgpt_archive.exports (id) ON DELETE CASCADE,
-    payload       JSONB NOT NULL,
-    received_at   TIMESTAMPTZ NOT NULL DEFAULT now(),
-    processed_at  TIMESTAMPTZ,
-    UNIQUE (source, event_type, event_key)
+-- The messages that a consumer has finished, so that a redelivery changes nothing. This is the
+-- definition of `ratatoskr-service-runtime`, which reads and writes the table and deletes a row
+-- after 8 days. It holds no content and names no tenant.
+CREATE TABLE IF NOT EXISTS chatgpt_archive.inbox (
+    consumer    TEXT NOT NULL,
+    message_id  UUID NOT NULL,
+    subject     TEXT NOT NULL,
+    outcome     TEXT NOT NULL,
+    consumed_at TIMESTAMPTZ NOT NULL DEFAULT clock_timestamp(),
+    CONSTRAINT inbox_message_is_consumed_once PRIMARY KEY (consumer, message_id),
+    CONSTRAINT inbox_outcome_is_known CHECK (outcome IN ('applied', 'skipped', 'rejected'))
 );
 
 -- Durable, tenant-owned privacy workflow state. The tenant identity remains
