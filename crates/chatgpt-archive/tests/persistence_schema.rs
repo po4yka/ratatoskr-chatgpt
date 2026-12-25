@@ -222,6 +222,39 @@ fn digest(hex_prefix: char) -> String {
     hex
 }
 
+/// The operator commands apply the schema while the service writes. The application must not wait for
+/// a writer: it holds its locks to its end, so a wait for one table while it holds another is a
+/// deadlock with a transaction that writes both.
+#[tokio::test]
+async fn a_repeated_application_does_not_wait_for_writers() -> Result<(), Box<dyn std::error::Error>>
+{
+    let Some(url) = test_url() else {
+        eprintln!("skipping: CHATGPT_TEST_DATABASE_URL is not set");
+        return Ok(());
+    };
+    let database = connected_database(&url).await?;
+    database.apply_schema().await?;
+    let tables: Vec<String> = sqlx::query_scalar(
+        "SELECT format('%I.%I', schemaname, tablename) FROM pg_tables WHERE schemaname = 'chatgpt_archive'",
+    )
+    .fetch_all(database.pool())
+    .await?;
+    assert!(tables.len() > 20, "the schema has its tables: {tables:?}");
+    for table in tables {
+        let mut writer = database.pool().begin().await?;
+        sqlx::query(sqlx::AssertSqlSafe(format!(
+            "LOCK TABLE {table} IN ROW EXCLUSIVE MODE"
+        )))
+        .execute(&mut *writer)
+        .await?;
+        tokio::time::timeout(std::time::Duration::from_secs(5), database.apply_schema())
+            .await
+            .map_err(|_| format!("the application waits for a writer of {table}"))??;
+        writer.rollback().await?;
+    }
+    Ok(())
+}
+
 /// The database knows exactly the acquisition modes of the service.
 #[tokio::test]
 async fn an_unknown_acquisition_mode_is_refused() -> Result<(), Box<dyn std::error::Error>> {

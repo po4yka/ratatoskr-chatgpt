@@ -6,6 +6,7 @@ The PostgreSQL schema `chatgpt_archive`, which only this service writes.
 
 - One file, `schema.sql` at the repository root, defines the schema. It is built into the binary.
 - The service applies it at start, in one transaction under an advisory lock, so that two starters cannot mix. A second application succeeds and changes nothing.
+- A repeated application waits for no writer. The operator commands apply the schema while the service imports, so an index is created only after a look at the catalogue: `CREATE INDEX IF NOT EXISTS` would lock its table even when the index is there.
 - No other Ratatoskr service uses that lock key, and the application never waits for a key of another service.
 - A schema change edits `schema.sql` in place. There is no migration file, migration runner or version negotiation.
 - Every column stands in its `CREATE TABLE`. There is no `ALTER TABLE ... ADD COLUMN`, so a repeated application prints no `already exists` notice for a column.

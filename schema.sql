@@ -51,8 +51,13 @@ CREATE TABLE IF NOT EXISTS chatgpt_archive.exports (
     import_started_at TIMESTAMPTZ,
     CONSTRAINT exports_digest_per_account_unique UNIQUE (account_id, sha256_hex)
 );
-CREATE INDEX IF NOT EXISTS exports_listing
-    ON chatgpt_archive.exports (account_id, received_at DESC);
+-- Each index stands behind a look at the catalogue. CREATE INDEX IF NOT EXISTS locks the table
+-- against writers even when the index is there, and the lock lasts until the application ends, which
+-- deadlocks with a running import.
+DO $$ BEGIN IF to_regclass('chatgpt_archive.exports_listing') IS NULL THEN
+    CREATE INDEX exports_listing
+        ON chatgpt_archive.exports (account_id, received_at DESC);
+END IF; END $$;
 
 -- Durable state machine runs for one export. A run exists before its export
 -- row materializes (nullable link); digest evidence lands at `hashed`.
@@ -77,7 +82,9 @@ CREATE TABLE IF NOT EXISTS chatgpt_archive.import_runs (
     next_attempt_at TIMESTAMPTZ,
     finished_at     TIMESTAMPTZ
 );
-CREATE INDEX IF NOT EXISTS import_runs_export ON chatgpt_archive.import_runs (export_id);
+DO $$ BEGIN IF to_regclass('chatgpt_archive.import_runs_export') IS NULL THEN
+    CREATE INDEX import_runs_export ON chatgpt_archive.import_runs (export_id);
+END IF; END $$;
 
 -- One Platform operation bound to one durable local import. Raw receipt
 -- creates this correlation, while only import completion creates its outbox
@@ -120,8 +127,10 @@ CREATE TABLE IF NOT EXISTS chatgpt_archive.projects (
     updated_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
     UNIQUE (account_id, external_id)
 );
-CREATE INDEX IF NOT EXISTS projects_listing
-    ON chatgpt_archive.projects (account_id, created_at DESC, id DESC);
+DO $$ BEGIN IF to_regclass('chatgpt_archive.projects_listing') IS NULL THEN
+    CREATE INDEX projects_listing
+        ON chatgpt_archive.projects (account_id, created_at DESC, id DESC);
+END IF; END $$;
 
 -- Conversations are graphs, not lists: parent links live on messages.
 CREATE TABLE IF NOT EXISTS chatgpt_archive.conversations (
@@ -153,10 +162,14 @@ CREATE TABLE IF NOT EXISTS chatgpt_archive.conversations (
     -- contain it (XR-021 CONTRACTS.md R3-06). Every export that holds it observes this row.
     UNIQUE (account_id, external_id)
 );
-CREATE INDEX IF NOT EXISTS conversations_listing
-    ON chatgpt_archive.conversations (account_id, listed_at DESC, id DESC);
-CREATE INDEX IF NOT EXISTS conversations_project_listing
-    ON chatgpt_archive.conversations (project_id, listed_at DESC, id DESC);
+DO $$ BEGIN IF to_regclass('chatgpt_archive.conversations_listing') IS NULL THEN
+    CREATE INDEX conversations_listing
+        ON chatgpt_archive.conversations (account_id, listed_at DESC, id DESC);
+END IF; END $$;
+DO $$ BEGIN IF to_regclass('chatgpt_archive.conversations_project_listing') IS NULL THEN
+    CREATE INDEX conversations_project_listing
+        ON chatgpt_archive.conversations (project_id, listed_at DESC, id DESC);
+END IF; END $$;
 
 CREATE TABLE IF NOT EXISTS chatgpt_archive.messages (
     id                 UUID PRIMARY KEY,
@@ -177,8 +190,10 @@ CREATE TABLE IF NOT EXISTS chatgpt_archive.messages (
     content_revision   INTEGER NOT NULL DEFAULT 0,
     UNIQUE (conversation_id, external_id)
 );
-CREATE INDEX IF NOT EXISTS messages_reading ON chatgpt_archive.messages
-    (conversation_id, (COALESCE(source_ordinal, 2147483647)), id);
+DO $$ BEGIN IF to_regclass('chatgpt_archive.messages_reading') IS NULL THEN
+    CREATE INDEX messages_reading ON chatgpt_archive.messages
+        (conversation_id, (COALESCE(source_ordinal, 2147483647)), id);
+END IF; END $$;
 
 -- Edits and regenerated responses: one message may carry several content
 -- revisions across exports.
@@ -302,8 +317,10 @@ CREATE TABLE IF NOT EXISTS chatgpt_archive.completeness_reports (
     produced_at       TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
-CREATE UNIQUE INDEX IF NOT EXISTS completeness_reports_import_run_unique
-    ON chatgpt_archive.completeness_reports (import_run_id);
+DO $$ BEGIN IF to_regclass('chatgpt_archive.completeness_reports_import_run_unique') IS NULL THEN
+    CREATE UNIQUE INDEX completeness_reports_import_run_unique
+        ON chatgpt_archive.completeness_reports (import_run_id);
+END IF; END $$;
 
 -- Explicit deletion evidence only. Absence from a snapshot never lands here.
 CREATE TABLE IF NOT EXISTS chatgpt_archive.tombstones (
@@ -366,23 +383,31 @@ CREATE TABLE IF NOT EXISTS chatgpt_archive.outbox_events (
     ))
 );
 
-CREATE UNIQUE INDEX IF NOT EXISTS outbox_deduplication_key_unique
-    ON chatgpt_archive.outbox_events (deduplication_key)
-    WHERE deduplication_key IS NOT NULL;
+DO $$ BEGIN IF to_regclass('chatgpt_archive.outbox_deduplication_key_unique') IS NULL THEN
+    CREATE UNIQUE INDEX outbox_deduplication_key_unique
+        ON chatgpt_archive.outbox_events (deduplication_key)
+        WHERE deduplication_key IS NOT NULL;
+END IF; END $$;
 
 -- The pump's resend selection and the acknowledgement lookup touch tombstone rows only.
-CREATE INDEX IF NOT EXISTS outbox_tombstone_resend
-    ON chatgpt_archive.outbox_events (next_resend_at)
-    WHERE event_type = 'ai_archive.subject.tombstoned.v1'
-      AND published_at IS NOT NULL AND acknowledged_at IS NULL;
+DO $$ BEGIN IF to_regclass('chatgpt_archive.outbox_tombstone_resend') IS NULL THEN
+    CREATE INDEX outbox_tombstone_resend
+        ON chatgpt_archive.outbox_events (next_resend_at)
+        WHERE event_type = 'ai_archive.subject.tombstoned.v1'
+          AND published_at IS NOT NULL AND acknowledged_at IS NULL;
+END IF; END $$;
 
-CREATE INDEX IF NOT EXISTS outbox_tombstone_event_id
-    ON chatgpt_archive.outbox_events ((payload ->> 'event_id'))
-    WHERE event_type = 'ai_archive.subject.tombstoned.v1';
+DO $$ BEGIN IF to_regclass('chatgpt_archive.outbox_tombstone_event_id') IS NULL THEN
+    CREATE INDEX outbox_tombstone_event_id
+        ON chatgpt_archive.outbox_events ((payload ->> 'event_id'))
+        WHERE event_type = 'ai_archive.subject.tombstoned.v1';
+END IF; END $$;
 
-CREATE UNIQUE INDEX IF NOT EXISTS outbox_operation_report_once
-    ON chatgpt_archive.outbox_events (event_type, aggregate_id)
-    WHERE event_type = 'platform.operation.reported.v1';
+DO $$ BEGIN IF to_regclass('chatgpt_archive.outbox_operation_report_once') IS NULL THEN
+    CREATE UNIQUE INDEX outbox_operation_report_once
+        ON chatgpt_archive.outbox_events (event_type, aggregate_id)
+        WHERE event_type = 'platform.operation.reported.v1';
+END IF; END $$;
 
 -- The owner each announced subject was told to Knowledge under (XR-021 CONTRACTS.md R5-06). A row
 -- is written in the transaction that enqueues the fact announcing the subject, so a deletion
