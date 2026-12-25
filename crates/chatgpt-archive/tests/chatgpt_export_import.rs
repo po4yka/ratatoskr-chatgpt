@@ -654,3 +654,47 @@ async fn deleting_the_export_that_held_the_bytes_of_a_file_removes_them() {
     assert!(fixture.blobs.verify(&reference).await.is_err());
     fixture.database.discard().await;
 }
+
+#[tokio::test]
+async fn a_raw_archive_that_is_also_a_file_of_another_export_survives_the_other_export() {
+    use ratatoskr_chatgpt_archive::privacy_deletion::PrivacyDeletionScope;
+
+    let fixture = Fixture::new().await;
+    let first = archive_of(&[(
+        "conversations.json",
+        &bytes(&json!([question("c-1", "Which rose?")])),
+    )]);
+    let kept = import(&fixture, first.clone()).await;
+    // The person gave the first export to a later conversation as a file.
+    let second = import(
+        &fixture,
+        archive_of(&[
+            (
+                "conversations.json",
+                &bytes(&json!([question("c-2", "What is in it?")])),
+            ),
+            (&format!("{PHOTO}-export.zip"), &first),
+        ]),
+    )
+    .await;
+    fixture
+        .delete(
+            second.account,
+            PrivacyDeletionScope::Archive {
+                ai_archive_id: second.archive,
+            },
+        )
+        .await;
+    let raw: Value =
+        sqlx::query_scalar("SELECT blob_ref FROM chatgpt_archive.exports WHERE id = $1")
+            .bind(kept.export)
+            .fetch_one(fixture.database.pool())
+            .await
+            .expect("the first export stays");
+    fixture
+        .blobs
+        .verify(&serde_json::from_value(raw).expect("a blob reference"))
+        .await
+        .expect("the raw archive of the first export stays");
+    fixture.database.discard().await;
+}

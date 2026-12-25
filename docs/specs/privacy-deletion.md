@@ -16,7 +16,7 @@ A wrong argument or configuration exits 2, and a failure exits 1.
 - **Archive** removes the raw export and all data that no other retained export evidences.
 - **Conversation** removes every raw or derived copy that contains the conversation, so every archive with it goes. Other records that lose their last raw evidence go too.
 - **Tenant** removes all evidence of the tenant.
-- No scope removes a record of another tenant, or a blob that a retained row still references.
+- No scope removes a record of another tenant, or a blob that a retained row still references. The digest decides, so the raw archive of one export stays when it was also a file in another.
 - A request id that is used again with another tenant or scope is a conflict. The same tenant and scope return the stored plan while the rows of the scope exist. After step 1 of the [execution](#execution) `plan` answers `not_found`, and `execute` still works.
 
 Tests: `crates/chatgpt-archive/tests/privacy_deletion_owner.rs`, `services/chatgpt-archive/tests/privacy_delete_command.rs`.

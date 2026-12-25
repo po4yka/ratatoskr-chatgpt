@@ -356,20 +356,23 @@ async fn recompute_blob_sharing(
     Ok(())
 }
 
-/// Whether any row that still exists references this blob.
+/// Whether any row that still exists references the bytes of this blob.
+///
+/// The digest names the bytes. Two references to one digest can differ in the media type, for
+/// example when a file of one export is the raw archive of another.
 pub(super) async fn blob_is_referenced(
     transaction: &mut Tx<'_>,
     blob_ref: &serde_json::Value,
 ) -> Result<bool, sqlx::Error> {
     sqlx::query_scalar(
         "SELECT EXISTS(
-           SELECT 1 FROM chatgpt_archive.exports WHERE blob_ref = $1
+           SELECT 1 FROM chatgpt_archive.exports WHERE blob_ref -> 'digest' = $1::jsonb -> 'digest'
            UNION ALL
-           SELECT 1 FROM chatgpt_archive.extracted_artifacts WHERE blob_ref = $1
+           SELECT 1 FROM chatgpt_archive.extracted_artifacts WHERE blob_ref -> 'digest' = $1::jsonb -> 'digest'
            UNION ALL
-           SELECT 1 FROM chatgpt_archive.assets WHERE blob_ref = $1
+           SELECT 1 FROM chatgpt_archive.assets WHERE blob_ref -> 'digest' = $1::jsonb -> 'digest'
            UNION ALL
-           SELECT 1 FROM chatgpt_archive.content_parts WHERE blob_ref = $1
+           SELECT 1 FROM chatgpt_archive.content_parts WHERE blob_ref -> 'digest' = $1::jsonb -> 'digest'
          )",
     )
     .bind(blob_ref)
