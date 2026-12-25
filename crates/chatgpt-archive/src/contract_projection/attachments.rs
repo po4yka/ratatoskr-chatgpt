@@ -10,7 +10,7 @@ use ratatoskr_ai_archive_contracts::{AiContentPart, AiConversation, AiText};
 use ratatoskr_identifiers::BlobRef;
 use tokio::io::AsyncReadExt as _;
 
-use super::{FactContent, ProjectionError, messages::withheld};
+use super::{FactContent, ProjectionError, messages::withheld, texts::representable};
 use crate::{BlobStore, BlobStoreError};
 
 /// The kind of the withheld part that stands for an attachment.
@@ -132,12 +132,7 @@ fn text_parts(
         .text
         .floor_char_boundary(AiText::MAX_LEN.saturating_sub(text.len()));
     let start = head.text.get(..end).unwrap_or_default();
-    // The contract takes no control character except line breaks and tabs.
-    text.extend(start.chars().map(|character| match character {
-        '\n' | '\r' | '\t' => character,
-        other if other.is_ascii_control() => ' ',
-        other => other,
-    }));
+    text.push_str(&representable(start));
     let mut parts = vec![AiContentPart::Text {
         text: AiText::parse(&text).map_err(|_| ProjectionError::Unrepresentable)?,
     }];

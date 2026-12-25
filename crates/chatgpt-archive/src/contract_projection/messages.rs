@@ -10,7 +10,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 
 use ratatoskr_ai_archive_contracts::{
-    AiAuthorRole, AiContentPart, AiMessage, AiModelName, AiText, ParserName, ParserVersion,
+    AiAuthorRole, AiContentPart, AiMessage, AiModelName, ParserName, ParserVersion,
 };
 use ratatoskr_error_contracts::{ErrorCode, WarningEnvelope};
 use ratatoskr_identifiers::{BlobRef, EntityLocalId, Extensions, SafeMessage};
@@ -20,6 +20,7 @@ use uuid::Uuid;
 
 use super::ProjectionError;
 use super::attachments::{self, Attachment};
+use super::texts;
 use crate::chatgpt_export::files::{self, NamedAttachment};
 use crate::pg_instant::{pg_instant_sql, wire_instant};
 
@@ -426,23 +427,28 @@ async fn message_parts(
             message.pointed.extend(pointed);
         }
         let byte_size = u64::try_from(byte_size).unwrap_or_default();
-        message.items.push(content_part(&kind, payload, byte_size));
+        message
+            .items
+            .extend(content_parts(&kind, payload, byte_size));
     }
     Ok(parts)
 }
 
-/// Plain text becomes a text part. Every other part stays in the archive and is named by a
+/// Plain text becomes as many text parts as it needs. Every other part stays in the archive and is named by a
 /// `withheld_part`: an image or a file, the reasoning of the model, the calls and the output of
 /// tools, the instructions that repeat in every conversation, and what the parser does not know,
 /// because a new kind of content can be any of these.
-fn content_part(kind: &str, payload: Option<Value>, byte_size: u64) -> AiContentPart {
+fn content_parts(kind: &str, payload: Option<Value>, byte_size: u64) -> Vec<AiContentPart> {
     if kind == "text"
         && let Some(Value::String(text)) = payload
-        && let Ok(text) = AiText::parse(&text)
+        && let Some(pieces) = texts::pieces(&text)
     {
-        return AiContentPart::Text { text };
+        return pieces
+            .into_iter()
+            .map(|text| AiContentPart::Text { text })
+            .collect();
     }
-    withheld(kind, byte_size)
+    vec![withheld(kind, byte_size)]
 }
 
 /// The part that names content which stays in the archive.
