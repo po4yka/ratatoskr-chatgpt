@@ -64,6 +64,9 @@ pub(crate) trait BlobBackend: core::fmt::Debug + Send + Sync {
     /// Erases the exact object named by `reference`.
     fn erase(&self, reference: BlobRef) -> BackendFuture<Result<(), BlobStoreError>>;
 
+    /// Whether an object with this SHA-256 digest is there, without reading bytes.
+    fn holds(&self, digest_hex: &str) -> bool;
+
     /// The private folder for bytes that are not published yet.
     fn staging(&self) -> PathBuf;
 
@@ -114,6 +117,11 @@ impl BlobStore {
     /// The folder on the device of the store for bytes that are not published yet.
     pub(crate) fn staging(&self) -> PathBuf {
         self.backend.staging()
+    }
+
+    /// Whether an object with this SHA-256 digest is there. The bytes are not read.
+    pub(crate) fn holds(&self, digest_hex: &str) -> bool {
+        self.backend.holds(digest_hex)
     }
 
     /// Whether the store can take bytes now: it writes one small file into the staging folder and
@@ -227,6 +235,18 @@ fn read_failure(error: std::io::Error) -> BlobStoreError {
 }
 
 impl BlobBackend for LocalFsBackend {
+    fn holds(&self, digest_hex: &str) -> bool {
+        digest_hex
+            .split_at_checked(2)
+            .is_some_and(|(directory, rest)| {
+                self.root
+                    .join("sha256")
+                    .join(directory)
+                    .join(rest)
+                    .is_file()
+            })
+    }
+
     fn staging(&self) -> PathBuf {
         self.root.join("staging")
     }

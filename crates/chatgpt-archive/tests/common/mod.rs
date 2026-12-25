@@ -20,6 +20,7 @@ pub(crate) mod broker;
 pub(crate) mod imports;
 pub(crate) mod logs;
 pub(crate) mod outbox;
+pub(crate) mod sending;
 
 use ratatoskr_chatgpt_archive::Database;
 use ratatoskr_chatgpt_archive::config::{Limits, StorageConfig};

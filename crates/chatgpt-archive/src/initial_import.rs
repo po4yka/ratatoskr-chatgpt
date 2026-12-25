@@ -11,7 +11,7 @@ use uuid::Uuid;
 
 use crate::contract_projection::{FactScope, HeadPolicy, project_import_facts};
 use crate::normalized_persist::{ExportScope, persist_records};
-use crate::operation_cancel::{is_abandoned, restart_cancelled, settle_next};
+use crate::operation_cancel::{is_abandoned, settle_next};
 use crate::owner::OwnerResolver;
 use crate::privacy_deletion::service::lock_tenant;
 use crate::receipt::report::ImportSummary;
@@ -23,10 +23,12 @@ use crate::{
     ParserExecutionError, ParserExecutionInput, ParserId, ParserRegistry,
 };
 
+mod again;
 mod gaps;
 mod report;
 mod stream;
 
+use again::import_again;
 use gaps::{import_gaps, import_summary};
 pub(crate) use report::report_cancelled;
 use report::{
@@ -115,7 +117,7 @@ impl InitialImportWorker {
     ///
     /// Returns [`ReparseError`] when durable evidence, parsing, or persistence fails.
     pub async fn process_pending_once(&self) -> Result<usize, ReparseError> {
-        if settle_next(&self.pool, &self.owners).await? || restart_cancelled(&self.pool).await? {
+        if settle_next(&self.pool, &self.owners).await? || import_again(&self.pool).await? {
             return Ok(1);
         }
         let row: Option<(Uuid, Uuid, Uuid, Uuid, serde_json::Value, String, String)> =
@@ -126,7 +128,7 @@ impl InitialImportWorker {
                  JOIN chatgpt_archive.exports e ON e.id = r.export_id
                  WHERE (r.state IN ('stored', 'inspected', 'parsed', 'reconciled')
                         AND (r.next_attempt_at IS NULL OR r.next_attempt_at <= now()))
-                    OR (r.state IN ('completed', 'partial', 'failed') AND EXISTS (
+                    OR (r.state IN ('completed', 'partial') AND EXISTS (
                         SELECT 1 FROM chatgpt_archive.platform_operation_imports p
                         WHERE p.import_run_id = r.id AND p.reported_at IS NULL))
                  ORDER BY COALESCE(r.next_attempt_at, r.started_at), r.id
@@ -138,15 +140,6 @@ impl InitialImportWorker {
             return Ok(0);
         };
 
-        if state == "failed" {
-            // A duplicate upload bound its operation to a run that already failed for good: the
-            // operation owes the same failed report (XR-021 CONTRACTS.md R3-04 rule 2).
-            let mut tx = self.pool.begin().await?;
-            lock_tenant(&mut tx, tenant_id).await?;
-            enqueue_failed_reports(&mut tx, run_id, export_id, tenant_id).await?;
-            tx.commit().await?;
-            return Ok(1);
-        }
         if matches!(state.as_str(), "completed" | "partial") {
             let summary = load_import_summary(&self.pool, run_id).await?;
             enqueue_operation_reports(

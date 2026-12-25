@@ -13,7 +13,7 @@ The durable states of one import run, from the first received byte to the result
 | `reconciled` | the last stage before the result | `completed`, `partial`, `cancelled`, `failed` |
 | `completed`, `partial`, `failed`, `duplicate`, `quarantined`, `cancelled` | terminal | none |
 
-- The transition rules refuse a skipped stage and any move from a terminal state. `quarantined` is reserved for exclusion by a safety policy, and nothing sets it today. A [cancel](import-cancel.md) sets `cancelled`, and an archive that is sent again then gets a new run.
+- The transition rules refuse a skipped stage and any move from a terminal state. `quarantined` is reserved for exclusion by a safety policy, and nothing sets it today. A [cancel](import-cancel.md) sets `cancelled`.
 - A change is a guarded update: it names the state it expects. When two commands race, one succeeds. The other is refused as a conflict and changes nothing.
 - The finish time is set only when the run enters a terminal state.
 - A `duplicate` run names the existing export, and there is no second export row.
@@ -32,6 +32,21 @@ At start the service resumes the runs at `received` and `hashed`, oldest first, 
 
 Tests: `crates/chatgpt-archive/tests/receipt_receiver.rs`, `crates/chatgpt-archive/tests/receipt_repository_pg.rs`.
 
+## An archive that is sent again
+
+| State of the import that the archive has | A new operation |
+|---|---|
+| waiting or running | waits for that import |
+| `completed` or `partial` | gets the result of that import; nothing is imported again |
+| `failed`, `quarantined` or `cancelled` | gets a new run |
+
+- The new run is a complete import: it uses the parser that the registry selects then, and its first attempt starts at once. The ended run and the reports of its operations stay as they are.
+- Operations that wait for the same archive share one new run. An operation that is delivered twice counts once, and one that already has its result causes nothing.
+- While an unfinished [privacy deletion](privacy-deletion.md) removes the archive, there is no new run and the operation is reported `failed`.
+- A receipt without a Platform operation starts no new run.
+
+Tests: `crates/chatgpt-archive/tests/import_again.rs`, `crates/chatgpt-archive/tests/import_state.rs`.
+
 ## Import worker
 
 - The worker runs while the receipt is mounted. It looks for work every 250 ms and handles one run per pass. A run that was stored before a restart is picked up without a new upload.
@@ -41,6 +56,5 @@ Tests: `crates/chatgpt-archive/tests/receipt_receiver.rs`, `crates/chatgpt-archi
 - An attempt is counted in `import_runs.attempt_count` before it starts, so an archive that ends the process is counted too. The run then goes behind the others, and one bad archive does not stop the next. The first repetition can start at once. After that the wait starts at 5 seconds and doubles, up to 5 minutes. The number of attempts has no limit.
 - An attempt that will be repeated logs one WARN with the run id and a class, such as `database_failed` or `blob_unavailable`.
 - A permanent failure logs one WARN with the run id and the class `archive_invalid`, `parse_failed` or `reparse_conflict`. The line never holds an archive path, name or content.
-- When an upload duplicates an export whose import `failed`, the new operation gets the same `failed` report (`chatgpt.archive.invalid`, not retryable) exactly once.
 
 Tests: `services/chatgpt-archive/tests/boot.rs`, `crates/chatgpt-archive/tests/contract_projection.rs`, `crates/chatgpt-archive/tests/chatgpt_export_import.rs`.
