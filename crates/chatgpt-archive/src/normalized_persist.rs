@@ -161,7 +161,7 @@ async fn observe_messages(
          (export_id, entity_kind, entity_id)
          SELECT $1, 'message', m.id FROM chatgpt_archive.messages m
          WHERE m.conversation_id = $2 AND m.external_id = ANY($3)
-         ON CONFLICT DO NOTHING",
+         ON CONFLICT (export_id, entity_kind, entity_id) DO UPDATE SET observed_at = now()",
     )
     .bind(export_id)
     .bind(conversation_id)

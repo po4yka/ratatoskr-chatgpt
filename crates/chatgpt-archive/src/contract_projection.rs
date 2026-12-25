@@ -58,8 +58,9 @@ pub enum ProjectionError {
 pub(crate) enum HeadPolicy {
     /// The first import of an export always announces its head.
     Always,
-    /// A reparse announces its head only together with a changed entity.
-    WithChangedEntities,
+    /// A reparse announces its head when the completeness of the archive changed, and together with
+    /// a changed entity.
+    WithNews,
 }
 
 /// The import a projection describes.
@@ -132,7 +133,7 @@ pub(crate) async fn project_import_facts(
         }),
         outcome: ProjectionOutcome::default(),
     };
-    if scope.head == HeadPolicy::Always {
+    if scope.head == HeadPolicy::Always || !completeness_is_announced(transaction, &import).await? {
         queue.push_head(transaction).await?;
     }
     for project in project_candidates(transaction, scope, &provenance).await? {
@@ -240,6 +241,22 @@ async fn load_import(
         .map_err(|_| ProjectionError::Unrepresentable)?;
     let digest = head_digest(&import)?;
     Ok((import, digest))
+}
+
+/// Whether the last head of the archive already says how complete it is.
+async fn completeness_is_announced(
+    transaction: &mut Tx<'_>,
+    import: &AiArchiveImport,
+) -> Result<bool, ProjectionError> {
+    let announced = last_announced(
+        transaction,
+        import.ai_archive_id.0,
+        &["ai_archive.archive.imported.v1"],
+        &["payload", "completeness_report"],
+    )
+    .await?;
+    let now = serde_json::to_value(&import.completeness_report)?;
+    Ok(announced.is_some_and(|(_, announced)| announced == now))
 }
 
 /// The head identity ignores `imported_at`, so repeating a pass adds no row.

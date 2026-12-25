@@ -275,7 +275,7 @@ enum VersionPart<'a> {
     Text(&'a str),
 }
 
-fn compare_versions(left: &str, right: &str) -> Ordering {
+pub(crate) fn compare_versions(left: &str, right: &str) -> Ordering {
     version_parts(left).cmp(&version_parts(right))
 }
 

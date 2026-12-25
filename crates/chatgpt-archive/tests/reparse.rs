@@ -66,7 +66,10 @@ fn zip_bytes() -> Vec<u8> {
             zip::write::SimpleFileOptions::default(),
         )
         .expect("synthetic entry starts");
-    writer.write_all(b"[]").expect("synthetic entry writes");
+    // The tests share one database, and a digest that a row of another test names is not erased.
+    writer
+        .write_all(format!("[\"{}\"]", Uuid::now_v7()).as_bytes())
+        .expect("synthetic entry writes");
     writer
         .finish()
         .expect("synthetic zip finishes")

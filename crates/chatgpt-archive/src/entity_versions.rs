@@ -60,7 +60,7 @@ pub(crate) enum Standing {
     Current,
     /// The row holds content that the provider changed later: this version is history.
     Past,
-    /// The same export already brought the later content of the row: nothing is recorded.
+    /// The same export brought the later content of the row a moment ago: nothing is recorded.
     Repeated,
 }
 
@@ -73,8 +73,8 @@ pub(crate) fn is_older(time: Option<f64>, other: Option<f64>) -> bool {
 /// Compares the provider time of a conversation with the time of the row that holds it now. The
 /// caller holds the tenant lock.
 ///
-/// An export is not older than itself: when another parser reads another time in the only export
-/// that presented the current content, the new reading replaces the old one.
+/// An export is not older than itself: when a reparse finds an earlier time in the only export that
+/// presented the current content, the new reading replaces the old one.
 pub(crate) async fn conversation_standing(
     transaction: &mut Tx<'_>,
     scope: &ExportScope<'_>,
@@ -87,8 +87,11 @@ pub(crate) async fn conversation_standing(
                           AND o.content_digest = c.content_digest AND o.export_id = $2),
                 EXISTS (SELECT 1 FROM chatgpt_archive.export_entity_observations o
                         WHERE o.entity_kind = 'conversation' AND o.entity_id = c.id
-                          AND o.content_digest = c.content_digest AND o.export_id <> $2),
-                (c.parser_name, c.parser_version) IS NOT DISTINCT FROM ($5, $6)
+                          AND o.content_digest = c.content_digest AND o.export_id = $2
+                          AND o.observed_at = now()),
+                EXISTS (SELECT 1 FROM chatgpt_archive.export_entity_observations o
+                        WHERE o.entity_kind = 'conversation' AND o.entity_id = c.id
+                          AND o.content_digest = c.content_digest AND o.export_id <> $2)
          FROM chatgpt_archive.conversations c
          WHERE c.account_id = $1 AND c.external_id = $3
            AND c.provider_updated_at > to_timestamp($4::double precision)",
@@ -97,12 +100,10 @@ pub(crate) async fn conversation_standing(
     .bind(scope.export_id)
     .bind(external_id)
     .bind(updated_at)
-    .bind(&scope.parser.name)
-    .bind(&scope.parser.version)
     .fetch_optional(&mut **transaction)
     .await?;
     Ok(match later {
-        Some((true, _, true)) => Standing::Repeated,
+        Some((_, true, _)) => Standing::Repeated,
         None | Some((true, false, false)) => Standing::Current,
         Some(_) => Standing::Past,
     })
@@ -120,7 +121,9 @@ pub(crate) async fn observe(
         "INSERT INTO chatgpt_archive.export_entity_observations
          (export_id, entity_kind, entity_id, content_digest) VALUES ($1, $2, $3, $4)
          ON CONFLICT (export_id, entity_kind, entity_id)
-         DO UPDATE SET content_digest = EXCLUDED.content_digest",
+         DO UPDATE SET observed_at = now(),
+                       content_digest = COALESCE(EXCLUDED.content_digest,
+                           chatgpt_archive.export_entity_observations.content_digest)",
     )
     .bind(export_id)
     .bind(kind)

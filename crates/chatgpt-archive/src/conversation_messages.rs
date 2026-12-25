@@ -49,7 +49,7 @@ pub(crate) async fn persist_messages(
         sqlx::query(
             "INSERT INTO chatgpt_archive.export_entity_observations
              (export_id, entity_kind, entity_id) VALUES ($1, 'message', $2)
-             ON CONFLICT DO NOTHING",
+             ON CONFLICT (export_id, entity_kind, entity_id) DO UPDATE SET observed_at = now()",
         )
         .bind(export_id)
         .bind(message_id)
