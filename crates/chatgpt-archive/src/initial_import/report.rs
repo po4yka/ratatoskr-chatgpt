@@ -119,6 +119,7 @@ pub(super) async fn load_import_summary(
             .as_array()
             .map_or(0, |values| u32::try_from(values.len()).unwrap_or(u32::MAX)),
         facts_too_large: count("facts_too_large"),
+        attachments_too_large: count("attachments_too_large"),
     })
 }
 

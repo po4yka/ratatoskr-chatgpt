@@ -63,13 +63,13 @@ A workspace merge repeats conversations under new ids. Both copies are stored, b
 | Another `*_asset_pointer` | `file` |
 | Anything else | `unknown`, counted in `unknown_records`; `tool_result` or `tool_call` when a tool or a call holds it |
 
-Only `text` leaves the archive. [The facts](archive-fact-projection.md) name every other part by its kind and size.
+Only `text` and the text of the files that the person attached leave the archive. [The facts](archive-fact-projection.md#attachments) name every other part by its kind and size.
 
 ## Files of a conversation
 
 - A file id is `file-` or `file_` and at least 16 letters or digits. Messages name it in `attachments` or in a pointer such as `file-service://` or `sediment://`, at any depth.
 - One row in `assets` stands for one file id of the account: the kind (`uploaded_file`, `generated_image`, `generated_file` or `unknown`), the original name, the media type that the export states, and the bytes as a `BlobRef`. A file that no message names is stored too.
-- The bytes are never decoded or rendered. Their `BlobRef` always has the media type `application/octet-stream`.
+- The bytes are never rendered, and only a file that is plain text is [read](archive-fact-projection.md#attachments). Their `BlobRef` always has the media type `application/octet-stream`.
 - A file without bytes in the archive is counted in `missing_files`. Two entries with one id and different content are counted in `ambiguous_files`, and neither is stored.
 - A later archive fills bytes that were missing. It never replaces bytes that are stored. The observation of each export names the digest that it held, so a [deletion](privacy-deletion.md) can tell which export proves the bytes.
 

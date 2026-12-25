@@ -15,10 +15,12 @@ The one event that tells Platform how an uploaded ChatGPT archive ended.
 | complete, every fact queued | `succeeded` | none | none |
 | not complete | `partially_succeeded` | exactly one `ai_archive.import.incomplete` | none |
 | a fact is over the event size limit | `partially_succeeded`, also for a complete import | `ai_archive.facts.too_large` in addition | none |
+| some text of an attachment is over the size limit | the one without this warning | `ai_archive.attachments.too_large` in addition | none |
 | failed | `failed` | none | `chatgpt.archive.invalid`, not retryable, "The ChatGPT archive could not be imported." |
 | [cancelled](import-cancel.md) | `cancelled` | none | none |
 
 - `ai_archive.facts.too_large` reads "Some conversations are too large to add to the library." It gives no count and no path.
+- `ai_archive.attachments.too_large` reads "Some attachments are too large to add to the library in full." It gives no count and no path either.
 - A successful report carries the result kind `ai_archive.import` with the archive id, the provider `chatgpt`, the completeness and the counts of conversations, messages, assets, gaps and warnings.
 - Every report passes `OperationReported::validate` of the contract crate.
 

@@ -73,6 +73,7 @@ pub(crate) struct NamedAttachment<'a> {
     pub(crate) id: &'a str,
     pub(crate) name: Option<&'a str>,
     pub(crate) media_type: Option<&'a str>,
+    pub(crate) size: Option<u64>,
 }
 
 /// The attachments in the `attachments` of a message, each file id once. One without an id names no
@@ -90,10 +91,21 @@ pub(crate) fn named(attachments: &Value) -> Vec<NamedAttachment<'_>> {
                 id,
                 name: field("name"),
                 media_type: field("mime_type").or_else(|| field("mimeType")),
+                size: attachment.get("size").and_then(Value::as_u64),
             });
         }
     }
     found
+}
+
+/// The file ids that the pointers in `content` name at any depth, and whether each is of an image.
+pub(crate) fn pointed(content: &Value) -> Vec<(String, bool)> {
+    let mut pointers = Vec::new();
+    collect_pointers(content, &mut pointers);
+    pointers
+        .into_iter()
+        .map(|(pointer, image)| (pointed_id(pointer).unwrap_or(pointer).to_owned(), image))
+        .collect()
 }
 
 /// The files that a message names: its attachments first, because they have names, and then every
@@ -120,10 +132,7 @@ pub(super) fn of_message(
             ..FileReference::new(attachment.id.to_owned(), kind(image))
         });
     }
-    let mut pointers = Vec::new();
-    collect_pointers(content, &mut pointers);
-    for (pointer, image) in pointers {
-        let id = pointed_id(pointer).unwrap_or(pointer).to_owned();
+    for (id, image) in pointed(content) {
         if !found.iter().any(|file| file.id == id) {
             found.push(FileReference::new(id, kind(image)));
         }

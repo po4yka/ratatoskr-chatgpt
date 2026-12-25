@@ -4,7 +4,8 @@
 //! role is internal or unknown cannot be attributed truthfully, so it is left out of
 //! the fact, one conversation warning records that it was, and its children are
 //! re-parented to the nearest represented ancestor. Only prose leaves the archive: every
-//! other part is named by its kind and size.
+//! other part is named by its kind and size, and the text of an attachment is put in afterwards
+//! ([`super::attachments`]).
 
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -12,12 +13,14 @@ use ratatoskr_ai_archive_contracts::{
     AiAuthorRole, AiContentPart, AiMessage, AiModelName, AiText, ParserName, ParserVersion,
 };
 use ratatoskr_error_contracts::{ErrorCode, WarningEnvelope};
-use ratatoskr_identifiers::{EntityLocalId, Extensions, SafeMessage};
+use ratatoskr_identifiers::{BlobRef, EntityLocalId, Extensions, SafeMessage};
 use serde_json::{Value, json};
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use super::ProjectionError;
+use super::attachments::{self, Attachment};
+use crate::chatgpt_export::files::{self, NamedAttachment};
 use crate::pg_instant::{pg_instant_sql, wire_instant};
 
 type Tx<'a> = Transaction<'a, Postgres>;
@@ -127,6 +130,7 @@ type MessageHeader = (
     String,
     Option<String>,
     Option<String>,
+    Option<Value>,
 );
 
 /// One persisted message before role and identity filtering.
@@ -137,22 +141,41 @@ struct MessageRow {
     role: String,
     model: Option<String>,
     created_at: Option<String>,
+    attachments: Option<Value>,
 }
 
-/// The represented messages of a conversation in provider order, plus the warnings
-/// that describe what was left out.
+impl MessageRow {
+    fn attachments(&self) -> Vec<NamedAttachment<'_>> {
+        self.attachments
+            .as_ref()
+            .map_or_else(Vec::new, files::named)
+    }
+}
+
+/// The messages of a conversation as its fact names them.
+pub(super) struct Messages {
+    /// The represented messages in provider order.
+    pub(super) items: Vec<AiMessage>,
+    /// What was left out.
+    pub(super) warnings: Vec<WarningEnvelope>,
+    /// The attachments whose text can take the place of the part that stands for them.
+    pub(super) attachments: Vec<Attachment>,
+}
+
 pub(super) async fn conversation_messages(
     transaction: &mut Tx<'_>,
     conversation_id: Uuid,
     parser_name: &ParserName,
     parser_version: &ParserVersion,
-) -> Result<(Vec<AiMessage>, Vec<WarningEnvelope>), ProjectionError> {
+) -> Result<Messages, ProjectionError> {
     let rows = message_rows(transaction, conversation_id).await?;
     let ids: Vec<Uuid> = rows.iter().map(|row| row.id).collect();
-    let parts = message_parts(transaction, &ids).await?;
+    let mut parts = message_parts(transaction, &ids).await?;
+    let files = attached_files(transaction, conversation_id, &rows).await?;
     let by_id: BTreeMap<Uuid, &MessageRow> = rows.iter().map(|row| (row.id, row)).collect();
 
     let mut messages = Vec::new();
+    let mut attachments = Vec::new();
     let mut role_left_out = false;
     let mut identity_left_out = false;
     for row in &rows {
@@ -168,11 +191,33 @@ pub(super) async fn conversation_messages(
             identity_left_out = true;
             continue;
         };
+        let mut parts = parts.remove(&row.id).unwrap_or_default();
+        for attachment in row.attachments() {
+            if parts.pointed.iter().any(|id| id == attachment.id) {
+                continue;
+            }
+            let file = files.get(attachment.id);
+            // A file of the model or of a tool is output of a tool.
+            if role == AiAuthorRole::User
+                && let Some(blob) = file.and_then(|file| file.blob.clone())
+            {
+                attachments.push(Attachment {
+                    message: messages.len(),
+                    part: parts.items.len(),
+                    name: attachment.name.map(str::to_owned),
+                    blob,
+                });
+            }
+            let size = file.and_then(|file| file.length).or(attachment.size);
+            parts
+                .items
+                .push(withheld(attachments::KIND, size.unwrap_or_default()));
+        }
         messages.push(AiMessage {
             external_message_id: external_id,
             author_role: role,
             parent_message_id: nearest_represented_parent(row, &by_id),
-            parts: parts.get(&row.id).cloned().unwrap_or_default(),
+            parts: parts.items,
             model: row
                 .model
                 .as_deref()
@@ -190,7 +235,11 @@ pub(super) async fn conversation_messages(
     if identity_left_out {
         warnings.push(warning(IDENTITY_WARNING_CODE, IDENTITY_WARNING_MESSAGE)?);
     }
-    Ok((messages, warnings))
+    Ok(Messages {
+        items: messages,
+        warnings,
+        attachments,
+    })
 }
 
 fn warning(code: &str, message: &str) -> Result<WarningEnvelope, ProjectionError> {
@@ -240,7 +289,7 @@ async fn message_rows(
     let query = concat!(
         "SELECT m.id, m.external_id, m.parent_message_id, m.role, m.model_slug, ",
         pg_instant_sql!("m.created_at"),
-        "
+        ", m.provider_metadata -> 'attachments'
          FROM chatgpt_archive.messages m WHERE m.conversation_id = $1
          ORDER BY m.source_ordinal NULLS LAST, m.created_at NULLS LAST, m.external_id, m.id"
     );
@@ -251,28 +300,114 @@ async fn message_rows(
     Ok(rows
         .into_iter()
         .map(
-            |(id, external_id, parent, role, model, created_at)| MessageRow {
+            |(id, external_id, parent, role, model, created_at, attachments)| MessageRow {
                 id,
                 external_id,
                 parent,
                 role,
                 model,
                 created_at,
+                attachments,
             },
         )
         .collect())
+}
+
+/// What the archive holds of an attached file.
+struct AttachedFile {
+    length: Option<u64>,
+    blob: Option<BlobRef>,
+}
+
+/// The files that the messages of a conversation name as attachments, by provider id.
+async fn attached_files(
+    transaction: &mut Tx<'_>,
+    conversation_id: Uuid,
+    rows: &[MessageRow],
+) -> Result<BTreeMap<String, AttachedFile>, ProjectionError> {
+    let ids: BTreeSet<&str> = rows
+        .iter()
+        .flat_map(MessageRow::attachments)
+        .map(|attachment| attachment.id)
+        .collect();
+    if ids.is_empty() {
+        return Ok(BTreeMap::new());
+    }
+    let assets: Vec<(String, Option<i64>, Option<Value>)> = sqlx::query_as(
+        "SELECT a.external_id, a.byte_length, a.blob_ref
+         FROM chatgpt_archive.assets a
+         JOIN chatgpt_archive.conversations c ON c.account_id = a.account_id
+         WHERE c.id = $1 AND a.external_id = ANY($2)",
+    )
+    .bind(conversation_id)
+    .bind(ids.into_iter().collect::<Vec<_>>())
+    .fetch_all(&mut **transaction)
+    .await?;
+    assets
+        .into_iter()
+        .map(|(id, length, blob)| {
+            let file = AttachedFile {
+                length: length.and_then(|length| u64::try_from(length).ok()),
+                blob: blob.map(serde_json::from_value).transpose()?,
+            };
+            Ok((id, file))
+        })
+        .collect()
+}
+
+/// The conversations of an account in which a person attached one of the files, except those that
+/// `export` holds itself.
+pub(super) async fn conversations_with(
+    transaction: &mut Tx<'_>,
+    account_id: Uuid,
+    files: &BTreeSet<String>,
+    export: Option<Uuid>,
+) -> Result<Vec<Uuid>, sqlx::Error> {
+    if files.is_empty() {
+        return Ok(Vec::new());
+    }
+    let rows: Vec<(Uuid, Value)> = sqlx::query_as(
+        "SELECT m.conversation_id, m.provider_metadata -> 'attachments'
+         FROM chatgpt_archive.messages m
+         JOIN chatgpt_archive.conversations c ON c.id = m.conversation_id
+         WHERE c.account_id = $1 AND m.role = 'user' AND m.provider_metadata ? 'attachments'
+           AND NOT EXISTS (SELECT 1 FROM chatgpt_archive.export_entity_observations o
+                           WHERE o.export_id = $2 AND o.entity_kind = 'conversation'
+                             AND o.entity_id = c.id)",
+    )
+    .bind(account_id)
+    .bind(export)
+    .fetch_all(&mut **transaction)
+    .await?;
+    let found: BTreeSet<Uuid> = rows
+        .iter()
+        .filter(|(_, attachments)| {
+            files::named(attachments)
+                .iter()
+                .any(|attachment| files.contains(attachment.id))
+        })
+        .map(|(conversation, _)| *conversation)
+        .collect();
+    Ok(found.into_iter().collect())
+}
+
+/// The parts of one message, and the files that they point at.
+#[derive(Default)]
+struct Parts {
+    items: Vec<AiContentPart>,
+    pointed: Vec<String>,
 }
 
 /// The parts of each message at the revision it shows, in provider order.
 async fn message_parts(
     transaction: &mut Tx<'_>,
     message_ids: &[Uuid],
-) -> Result<BTreeMap<Uuid, Vec<AiContentPart>>, sqlx::Error> {
-    // The content of a part that stays here is not even read.
-    let rows: Vec<(Uuid, String, Option<Value>, i32)> = sqlx::query_as(
+) -> Result<BTreeMap<Uuid, Parts>, sqlx::Error> {
+    // Of a part that stays here only the pointer to a file is read.
+    let rows: Vec<(Uuid, String, Option<Value>, i64)> = sqlx::query_as(
         "SELECT p.message_id, p.part_kind,
-                CASE WHEN p.part_kind = 'text' THEN p.payload END,
-                octet_length(p.payload::text)
+                CASE WHEN p.part_kind IN ('text', 'image', 'file') THEN p.payload END,
+                octet_length(p.payload::text)::bigint
          FROM chatgpt_archive.content_parts p
          JOIN chatgpt_archive.messages m ON m.id = p.message_id AND m.content_revision = p.revision
          WHERE p.message_id = ANY($1)
@@ -281,12 +416,17 @@ async fn message_parts(
     .bind(message_ids)
     .fetch_all(&mut **transaction)
     .await?;
-    let mut parts: BTreeMap<Uuid, Vec<AiContentPart>> = BTreeMap::new();
+    let mut parts: BTreeMap<Uuid, Parts> = BTreeMap::new();
     for (message_id, kind, payload, byte_size) in rows {
-        parts
-            .entry(message_id)
-            .or_default()
-            .push(content_part(&kind, payload, byte_size));
+        let message = parts.entry(message_id).or_default();
+        if kind != "text"
+            && let Some(payload) = &payload
+        {
+            let pointed = files::pointed(payload).into_iter().map(|(id, _)| id);
+            message.pointed.extend(pointed);
+        }
+        let byte_size = u64::try_from(byte_size).unwrap_or_default();
+        message.items.push(content_part(&kind, payload, byte_size));
     }
     Ok(parts)
 }
@@ -295,12 +435,18 @@ async fn message_parts(
 /// `withheld_part`: an image or a file, the reasoning of the model, the calls and the output of
 /// tools, the instructions that repeat in every conversation, and what the parser does not know,
 /// because a new kind of content can be any of these.
-fn content_part(kind: &str, payload: Option<Value>, byte_size: i32) -> AiContentPart {
-    if let Some(Value::String(text)) = payload
+fn content_part(kind: &str, payload: Option<Value>, byte_size: u64) -> AiContentPart {
+    if kind == "text"
+        && let Some(Value::String(text)) = payload
         && let Ok(text) = AiText::parse(&text)
     {
         return AiContentPart::Text { text };
     }
+    withheld(kind, byte_size)
+}
+
+/// The part that names content which stays in the archive.
+pub(super) fn withheld(kind: &str, byte_size: u64) -> AiContentPart {
     AiContentPart::Unknown(json!({
         "part_kind": "withheld_part",
         "source_kind": kind,

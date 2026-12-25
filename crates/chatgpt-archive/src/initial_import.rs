@@ -257,7 +257,7 @@ impl InitialImportWorker {
         Self::record_outcome(&mut tx, pending.run, parser, &reading).await?;
         // The terminal report is built in this transaction, from this projection, so a fact that
         // was left out is reported with the import and never silently lost.
-        let facts_too_large = self
+        let projected = self
             .announce(
                 &mut tx,
                 pending.run,
@@ -267,7 +267,7 @@ impl InitialImportWorker {
                     account_id: pending.tenant,
                     parser,
                     head: HeadPolicy::Always,
-                    max_event_bytes: self.max_event_bytes,
+                    content: self.fact_content(),
                 },
             )
             .await?;
@@ -286,7 +286,8 @@ impl InitialImportWorker {
             pending.archive,
             pending.tenant,
             ImportSummary {
-                facts_too_large,
+                facts_too_large: projected.too_large,
+                attachments_too_large: projected.attachments_too_large,
                 ..reading.summary
             },
         )

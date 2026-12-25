@@ -447,7 +447,7 @@ impl ReparseEngine {
                     account_id: selected.tenant_id,
                     parser: &selected.target,
                     head: HeadPolicy::WithNews,
-                    max_event_bytes: self.worker.max_event_bytes,
+                    content: self.worker.fact_content(),
                 },
             )
             .await?;

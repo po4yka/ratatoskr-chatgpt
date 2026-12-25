@@ -66,6 +66,7 @@ pub(super) fn import_summary(
         gap_count: u32::try_from(gap_entries).unwrap_or(u32::MAX),
         warning_count: 0,
         facts_too_large: 0,
+        attachments_too_large: 0,
     }
 }
 
