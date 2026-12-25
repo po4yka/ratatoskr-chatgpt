@@ -88,6 +88,9 @@ pub(crate) struct ProjectionOutcome {
 struct Candidate {
     event: NormalizedArchiveEvent,
     digest: ContentDigest,
+    /// The outbox row of the fact that this one replaces. It makes a content that comes back after
+    /// another one a new fact.
+    previous_fact: Option<i64>,
 }
 
 /// Enqueues the facts of one persisted import, in contract order, and returns how
@@ -125,6 +128,7 @@ pub(crate) async fn project_import_facts(
         head: Some(Candidate {
             event: NormalizedArchiveEvent::archive_imported(&import)?,
             digest: head_digest,
+            previous_fact: None,
         }),
         outcome: ProjectionOutcome::default(),
     };
@@ -183,10 +187,11 @@ impl FactQueue<'_> {
             account_id: Some(self.scope.account_id),
             export_id: Some(self.scope.export_id),
             deduplication_key: Some(format!(
-                "{}:{}:{}",
+                "{}:{}:{}:{}",
                 candidate.event.event_type,
                 candidate.event.aggregate_id,
-                candidate.digest.hex.as_str()
+                candidate.digest.hex.as_str(),
+                candidate.previous_fact.unwrap_or_default()
             )),
         };
         if crate::Database::enqueue_normalized_event(transaction, &candidate.event, &placement)
@@ -370,7 +375,7 @@ async fn project_candidates(
             provenance,
             digest: content_digest,
         } = project_fact(row, base)?;
-        let previous = last_emitted_digest(
+        let previous = last_announced(
             transaction,
             id,
             &[
@@ -380,6 +385,7 @@ async fn project_candidates(
             &["payload", "content_digest", "hex"],
         )
         .await?;
+        let (previous_fact, previous) = previous.unzip();
         let import_provenance = provenance;
         let event = match previous {
             Some(hex) if hex == content_digest.hex.as_str() => continue,
@@ -399,6 +405,7 @@ async fn project_candidates(
         candidates.push(Candidate {
             event,
             digest: content_digest,
+            previous_fact,
         });
     }
     Ok(candidates)
@@ -479,19 +486,20 @@ async fn conversation_candidate(
 ) -> Result<Option<Candidate>, ProjectionError> {
     let id = row.id;
     let (provenance, conversation) = conversation_fact(transaction, row, base).await?;
-    let content_digest = conversation.content_digest.clone();
-    let previous = last_emitted_digest(
+    let digest = announced_digest(serde_json::to_value(&conversation)?)?;
+    let previous = last_announced(
         transaction,
         id,
         &[
             "ai_archive.conversation.added.v1",
             "ai_archive.conversation.updated.v1",
         ],
-        &["payload", "conversation", "content_digest", "hex"],
+        &["payload", "conversation"],
     )
     .await?;
-    let event = match previous {
-        Some(hex) if hex == content_digest.hex.as_str() => return Ok(None),
+    let (previous_fact, previous) = previous.unzip();
+    let event = match previous.map(announced_digest).transpose()? {
+        Some(announced) if announced == digest => return Ok(None),
         Some(_) => NormalizedArchiveEvent::conversation_updated(&AiConversationUpdated {
             import_provenance: provenance,
             conversation,
@@ -505,33 +513,47 @@ async fn conversation_candidate(
     };
     Ok(Some(Candidate {
         event,
-        digest: content_digest,
+        digest,
+        previous_fact,
     }))
 }
 
-/// The digest carried by the newest fact already queued for an aggregate, read at
-/// `path` inside the stored envelope.
-async fn last_emitted_digest(
+/// The latest fact of an entity: its outbox row and the value at `path`.
+async fn last_announced(
     transaction: &mut Tx<'_>,
     aggregate_id: Uuid,
     event_types: &[&str],
     path: &[&str],
-) -> Result<Option<String>, sqlx::Error> {
-    let types: Vec<String> = event_types
-        .iter()
-        .map(|value| (*value).to_owned())
-        .collect();
-    let path: Vec<String> = path.iter().map(|value| (*value).to_owned()).collect();
-    let digest: Option<Option<String>> = sqlx::query_scalar(
-        "SELECT payload #>> $3::text[] FROM chatgpt_archive.outbox_events
+) -> Result<Option<(i64, serde_json::Value)>, sqlx::Error> {
+    let latest: Option<(i64, Option<serde_json::Value>)> = sqlx::query_as(
+        "SELECT id, payload #> $3::text[] FROM chatgpt_archive.outbox_events
          WHERE aggregate_id = $1 AND event_type = ANY($2) ORDER BY id DESC LIMIT 1",
     )
     .bind(aggregate_id)
-    .bind(types)
+    .bind(event_types)
     .bind(path)
     .fetch_optional(&mut **transaction)
     .await?;
-    Ok(digest.flatten())
+    Ok(latest.map(|(id, value)| (id, value.unwrap_or_default())))
+}
+
+/// What a conversation fact says, without the parser that read it: another parser that reads the
+/// same content is no news.
+fn announced_digest(mut conversation: serde_json::Value) -> Result<ContentDigest, ProjectionError> {
+    let forget_parser = |value: &mut serde_json::Value| {
+        if let Some(object) = value.as_object_mut() {
+            object.remove("parser_name");
+            object.remove("parser_version");
+        }
+    };
+    forget_parser(&mut conversation);
+    if let Some(messages) = conversation
+        .get_mut("messages")
+        .and_then(serde_json::Value::as_array_mut)
+    {
+        messages.iter_mut().for_each(forget_parser);
+    }
+    digest_of(&conversation)
 }
 
 fn digest_of(value: &serde_json::Value) -> Result<ContentDigest, ProjectionError> {

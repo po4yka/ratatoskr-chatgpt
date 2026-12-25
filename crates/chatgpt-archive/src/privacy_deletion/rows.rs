@@ -63,14 +63,22 @@ pub(super) async fn remove_rows(
     }
     // Before the rows go: a survivor's latest fact is an outbox row that the removal takes with
     // the deleted export (XR-021 CONTRACTS.md R3-06).
-    let survivors = find_survivors(&mut transaction, request_id).await?;
+    let mut survivors = find_survivors(&mut transaction, request_id).await?;
     // The ledger is read before the rows go: a tenant-scope deletion removes the account, and the
     // ledger rows of an account go with it (XR-021 CONTRACTS.md R5-06).
     let announcements = read_announcements(&mut transaction, durable.tenant_id, request_id).await?;
-    let dropped_facts = delete_scoped_rows(&mut transaction, request_id, durable.tenant_id).await?;
+    let mut dropped_facts =
+        delete_scoped_rows(&mut transaction, request_id, durable.tenant_id).await?;
     // A survivor must hold only what a retained export holds, before it is announced again.
     restore_retained_versions(&mut transaction, durable.tenant_id).await?;
     let removed_at = database_now(&mut transaction).await?;
+    let deletion = Deletion {
+        request_id,
+        account_id: durable.tenant_id,
+        tombstoned_at: removed_at,
+    };
+    let outdated = survivors.add_outdated(&mut transaction, &deletion).await?;
+    dropped_facts.merge(drop_published_fact_rows(&mut transaction, &outdated, &[]).await?);
     insert_tombstones(
         &mut transaction,
         durable,
@@ -89,16 +97,7 @@ pub(super) async fn remove_rows(
     )
     .await?;
     if !survivors.is_empty() {
-        reannounce(
-            &mut transaction,
-            &Deletion {
-                request_id,
-                account_id: durable.tenant_id,
-                tombstoned_at: removed_at,
-            },
-            &survivors,
-        )
-        .await?;
+        reannounce(&mut transaction, &deletion, &survivors).await?;
     }
     if fault == FinalizationFault::AfterTombstones {
         transaction.rollback().await?;

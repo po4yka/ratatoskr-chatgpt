@@ -59,6 +59,7 @@ pub use persistence::{Database, PersistenceError};
 mod announced_subjects;
 mod chatgpt_export;
 mod contract_projection;
+mod conversation_messages;
 pub mod deletion_ack;
 mod entity_versions;
 pub mod event_bus;

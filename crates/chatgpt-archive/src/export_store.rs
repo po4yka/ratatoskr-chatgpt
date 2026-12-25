@@ -8,13 +8,11 @@ use sqlx::{Acquire as _, Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::chatgpt_export::reader::{ExportStream, Item};
-use crate::chatgpt_export::{
-    ExportedConversation, FileBytes, FileKind, FileReference, Findings, SCHEMA_ID,
-};
-use crate::entity_versions::{ASSET, observe};
-use crate::normalized_persist::{ExportScope, persist_records};
+use crate::chatgpt_export::{ExportedConversation, FileBytes, FileKind, FileReference, Findings};
+use crate::entity_versions::{ASSET, Standing, observe};
+use crate::normalized_persist::{ExportScope, persist_conversation};
 use crate::reparse::ReparseError;
-use crate::{BlobStore, BlobStoreError, ParsedConversations};
+use crate::{BlobStore, BlobStoreError};
 
 type Tx<'a> = Transaction<'a, Postgres>;
 
@@ -44,7 +42,7 @@ pub(crate) async fn store_next(
         None => return Ok(false),
         Some(Item::Findings(found)) => stored.findings.add(&found),
         Some(Item::File(file)) => {
-            store_file(tx, blobs, scope, stream, &file, stored).await?;
+            store_file(tx, blobs, scope, stream, (&file, true), stored).await?;
         }
         Some(Item::Conversation(exported)) => {
             let ExportedConversation {
@@ -52,22 +50,15 @@ pub(crate) async fn store_next(
                 files,
                 findings,
             } = *exported;
-            let parsed = ParsedConversations {
-                schema_id: SCHEMA_ID.to_owned(),
-                parser: scope.parser.clone(),
-                conversations: vec![conversation],
-                projects: Vec::new(),
-                canvas_documents: Vec::new(),
-                assets: Vec::new(),
-                raw_records: Vec::new(),
-            };
             let mut savepoint = tx.begin().await?;
-            let kept = persist_records(&mut savepoint, scope, &parsed).await;
-            if settle(savepoint, kept, &mut stored.findings).await? {
+            let kept = persist_conversation(&mut savepoint, scope, &conversation, None).await;
+            // Nothing dates a file, so its name follows the conversation that names it.
+            let current = matches!(kept, Ok(Standing::Current));
+            if settle(savepoint, kept.map(drop), &mut stored.findings).await? {
                 stored.findings.add(&findings);
             }
             for file in &files {
-                store_file(tx, blobs, scope, stream, file, stored).await?;
+                store_file(tx, blobs, scope, stream, (file, current), stored).await?;
             }
         }
     }
@@ -117,7 +108,7 @@ async fn store_file(
     blobs: &BlobStore,
     scope: &ExportScope<'_>,
     stream: &mut ExportStream,
-    file: &FileReference,
+    (file, current): (&FileReference, bool),
     stored: &mut Stored,
 ) -> Result<(), ReparseError> {
     let findings = &mut stored.findings;
@@ -146,7 +137,7 @@ async fn store_file(
         }
     };
     let mut savepoint = tx.begin().await?;
-    let kept = persist_file(&mut savepoint, scope, file, blob.as_ref()).await;
+    let kept = persist_file(&mut savepoint, scope, (file, current), blob.as_ref()).await;
     settle(savepoint, kept, findings).await?;
     Ok(())
 }
@@ -163,7 +154,7 @@ fn is_damaged_entry(error: &crate::blob_store::ByteStreamError) -> bool {
 async fn persist_file(
     tx: &mut Tx<'_>,
     scope: &ExportScope<'_>,
-    file: &FileReference,
+    (file, current): (&FileReference, bool),
     blob: Option<&BlobRef>,
 ) -> Result<(), ReparseError> {
     let id: Uuid = sqlx::query_scalar(
@@ -174,8 +165,10 @@ async fn persist_file(
          ON CONFLICT (account_id, external_id) DO UPDATE
          SET asset_kind = CASE WHEN held.asset_kind = 'unknown' THEN EXCLUDED.asset_kind
                                ELSE held.asset_kind END,
-             provider_name = COALESCE(EXCLUDED.provider_name, held.provider_name),
-             media_type = COALESCE(EXCLUDED.media_type, held.media_type),
+             provider_name = CASE WHEN $11 THEN COALESCE(EXCLUDED.provider_name, held.provider_name)
+                                  ELSE COALESCE(held.provider_name, EXCLUDED.provider_name) END,
+             media_type = CASE WHEN $11 THEN COALESCE(EXCLUDED.media_type, held.media_type)
+                               ELSE COALESCE(held.media_type, EXCLUDED.media_type) END,
              byte_length = COALESCE(held.byte_length, EXCLUDED.byte_length),
              sha256_hex = COALESCE(held.sha256_hex, EXCLUDED.sha256_hex),
              blob_ref = COALESCE(held.blob_ref, EXCLUDED.blob_ref),
@@ -197,6 +190,7 @@ async fn persist_file(
     .bind(blob.map(|blob| blob.digest.hex.as_str()))
     .bind(blob.map(serde_json::to_value).transpose()?)
     .bind(scope.export_id)
+    .bind(current)
     .fetch_one(&mut **tx)
     .await?;
     observe(

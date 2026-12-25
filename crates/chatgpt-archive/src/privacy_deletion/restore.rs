@@ -1,24 +1,28 @@
 //! Puts the records a deletion keeps back to what the retained exports hold (XR-021
 //! CONTRACTS.md R3-06 and S07).
 //!
-//! A project or conversation is one shared row that carries the newest export's content, and a
+//! A project or conversation is one shared row that carries the current content, and a
 //! conversation's content parts are an append-only history that no export owns. Deleting the
 //! export that wrote some of that content must not leave the content behind in the row, the
 //! history, the snapshots or the fact announced for the survivor. Each export names the digest
 //! of the version it presented, so a record is stale exactly when some version it keeps is named
 //! by no retained export. It is then rebuilt from the versions retained exports name, oldest
-//! export first, so the row ends as the newest retained export left it.
+//! export first and with the rules of the import, so it ends as an import of these exports would
+//! leave it.
+
+use std::collections::HashSet;
 
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use super::service::PrivacyDeletionError;
 use crate::ParserId;
+use crate::conversation_messages::persist_messages;
 use crate::entity_versions::{
-    CONVERSATION, ConversationVersion, PROJECT, ProjectVersion, append_revision,
-    set_conversation_digest,
+    CONVERSATION, ConversationVersion, PROJECT, ProjectVersion, append_revision, has_revision,
+    is_older, set_conversation_digest,
 };
-use crate::normalized_persist::persist_conversation_detail;
+use crate::normalized_persist::{persist_header, storable_epoch};
 
 type Tx<'a> = Transaction<'a, Postgres>;
 
@@ -129,18 +133,22 @@ async fn restore_project(
     Ok(())
 }
 
+/// The version of a conversation that the row shows: its digest, what it holds and who brought it.
+struct Shown<'a> {
+    digest: &'a str,
+    export_id: Uuid,
+    version: ConversationVersion,
+}
+
 /// A conversation's content parts are a history, so they are written again from the retained
-/// versions in the order the exports arrived, and the header ends as the newest one left it.
+/// versions in the order the exports arrived, with the rule of the import: a version that the
+/// provider changed before the shown one adds only the messages that are missing.
 async fn restore_conversation(
     transaction: &mut Tx<'_>,
     tenant_id: Uuid,
     id: Uuid,
     held: &[Held],
 ) -> Result<(), PrivacyDeletionError> {
-    sqlx::query("UPDATE chatgpt_archive.conversations SET project_id = NULL WHERE id = $1")
-        .bind(id)
-        .execute(&mut **transaction)
-        .await?;
     sqlx::query(
         "DELETE FROM chatgpt_archive.content_parts
          WHERE message_id IN (SELECT id FROM chatgpt_archive.messages WHERE conversation_id = $1)",
@@ -148,6 +156,8 @@ async fn restore_conversation(
     .bind(id)
     .execute(&mut **transaction)
     .await?;
+    let mut shown: Option<Shown<'_>> = None;
+    let mut written = HashSet::new();
     let mut previous: Option<&str> = None;
     for (export_id, digest, snapshot) in held {
         if previous == Some(digest.as_str()) {
@@ -155,40 +165,80 @@ async fn restore_conversation(
         }
         previous = Some(digest.as_str());
         let version: ConversationVersion = serde_json::from_value(snapshot.clone())?;
-        let project_id: Option<Uuid> = match &version.project_external_id {
-            Some(external_id) => {
-                sqlx::query_scalar(
-                    "SELECT id FROM chatgpt_archive.projects
-                     WHERE account_id = $1 AND external_id = $2",
-                )
-                .bind(tenant_id)
-                .bind(external_id)
-                .fetch_optional(&mut **transaction)
-                .await?
-            }
-            None => None,
-        };
-        persist_conversation_detail(
-            transaction,
-            *export_id,
-            id,
-            project_id,
-            &version.conversation,
-            &ParserId {
-                name: version.parser_name.clone(),
-                version: version.parser_version.clone(),
-            },
-        )
-        .await?;
+        let past = shown.as_ref().is_some_and(|shown| {
+            is_older(
+                storable_epoch(version.conversation.updated_at_epoch_seconds),
+                storable_epoch(shown.version.conversation.updated_at_epoch_seconds),
+            )
+        });
+        let none = HashSet::new();
+        let kept = if past { &written } else { &none };
+        persist_messages(transaction, *export_id, id, &version.conversation, kept).await?;
+        written.extend(
+            version
+                .conversation
+                .messages
+                .iter()
+                .map(|message| message.external_id.clone()),
+        );
+        if !past {
+            shown = Some(Shown {
+                digest,
+                export_id: *export_id,
+                version,
+            });
+        }
     }
-    if let Some((export_id, digest, snapshot)) = held.last() {
-        let version: ConversationVersion = serde_json::from_value(snapshot.clone())?;
-        set_conversation_digest(transaction, id, digest).await?;
+    match shown {
+        Some(shown) => restore_header(transaction, tenant_id, id, &shown).await,
+        None => Ok(()),
+    }
+}
+
+/// Writes the header of the shown version, and a revision when the row changed or the history lost
+/// the one of this version.
+async fn restore_header(
+    transaction: &mut Tx<'_>,
+    tenant_id: Uuid,
+    id: Uuid,
+    shown: &Shown<'_>,
+) -> Result<(), PrivacyDeletionError> {
+    let version = &shown.version;
+    let project_id: Option<Uuid> = sqlx::query_scalar(
+        "SELECT id FROM chatgpt_archive.projects WHERE account_id = $1 AND external_id = $2",
+    )
+    .bind(tenant_id)
+    .bind(&version.project_external_id)
+    .fetch_optional(&mut **transaction)
+    .await?;
+    let before: Option<String> = sqlx::query_scalar(
+        "WITH before AS (SELECT content_digest FROM chatgpt_archive.conversations WHERE id = $1)
+         UPDATE chatgpt_archive.conversations SET project_id = NULL WHERE id = $1
+         RETURNING (SELECT content_digest FROM before)",
+    )
+    .bind(id)
+    .fetch_one(&mut **transaction)
+    .await?;
+    persist_header(
+        transaction,
+        id,
+        project_id,
+        &version.conversation,
+        &ParserId {
+            name: version.parser_name.clone(),
+            version: version.parser_version.clone(),
+        },
+    )
+    .await?;
+    set_conversation_digest(transaction, id, shown.digest).await?;
+    if before.as_deref() != Some(shown.digest)
+        || !has_revision(transaction, id, shown.digest).await?
+    {
         append_revision(
             transaction,
             id,
-            *export_id,
-            digest,
+            shown.export_id,
+            shown.digest,
             (&version.parser_name, &version.parser_version),
         )
         .await?;
