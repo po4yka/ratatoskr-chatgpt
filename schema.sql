@@ -13,6 +13,17 @@
 
 CREATE SCHEMA IF NOT EXISTS chatgpt_archive;
 
+-- One row: when this definition was applied first. A file of the blob store from before that time
+-- belongs to an earlier database, whose rows this one does not have.
+CREATE TABLE IF NOT EXISTS chatgpt_archive.database_origin (
+    singleton     BOOLEAN PRIMARY KEY DEFAULT true CHECK (singleton),
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    -- When the last complete pass of the blob sweep began. In a restored database it is as old as
+    -- the backup.
+    last_sweep_at TIMESTAMPTZ
+);
+INSERT INTO chatgpt_archive.database_origin DEFAULT VALUES ON CONFLICT DO NOTHING;
+
 -- The ChatGPT account or workspace an archive belongs to.
 CREATE TABLE IF NOT EXISTS chatgpt_archive.accounts (
     id              UUID PRIMARY KEY,
@@ -99,7 +110,7 @@ CREATE TABLE IF NOT EXISTS chatgpt_archive.projects (
     -- reads identical content leaves the stamp, and so the content digest, unchanged.
     parser_name        TEXT,
     parser_version     TEXT,
-    -- The digest of the content the row holds now. The row is the newest version of the
+    -- The digest of the content the row holds now. The row is the current version of the
     -- record; `entity_versions` keeps the version each retained export presented.
     content_digest     TEXT,
     created_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
@@ -147,6 +158,9 @@ CREATE TABLE IF NOT EXISTS chatgpt_archive.messages (
     created_at         TIMESTAMPTZ,
     updated_at         TIMESTAMPTZ,
     provider_metadata  JSONB NOT NULL DEFAULT '{}'::jsonb,
+    -- The revision of `content_parts` that the message shows now. A message without parts has no
+    -- part of this revision.
+    content_revision   INTEGER NOT NULL DEFAULT 0,
     UNIQUE (conversation_id, external_id)
 );
 
@@ -230,8 +244,8 @@ CREATE TABLE IF NOT EXISTS chatgpt_archive.export_entity_observations (
 );
 
 -- The content each export presented for a project or conversation, one row per distinct
--- content. The shared row of the record holds only the newest version, so this is what a
--- privacy deletion restores a record from when the export that wrote the newest version is
+-- content. The shared row of the record holds only the current version, so this is what a
+-- privacy deletion restores a record from when the export that wrote the current version is
 -- deleted (XR-021 CONTRACTS.md R3-06). A version lives exactly as long as an export observes
 -- its digest; the deletion removes the rest, so no content of a deleted export survives here.
 CREATE TABLE IF NOT EXISTS chatgpt_archive.entity_versions (

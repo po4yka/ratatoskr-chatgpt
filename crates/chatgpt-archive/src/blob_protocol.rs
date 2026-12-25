@@ -20,8 +20,9 @@
 //!
 //! The invariant: no committed row references a missing blob.
 
-use std::collections::BTreeMap;
+use std::collections::BTreeSet;
 use std::path::Path;
+use std::time::SystemTime;
 
 use bytes::Bytes;
 use futures_util::stream;
@@ -29,9 +30,8 @@ use ratatoskr_identifiers::BlobRef;
 use sqlx::{Postgres, Transaction};
 use tokio::io::AsyncReadExt as _;
 
-use crate::BlobStore;
-use crate::privacy_deletion::blob_is_referenced;
 use crate::reparse::ReparseError;
+use crate::{BlobStore, BlobStoreError};
 
 /// Read size when re-storing staged bytes, matching the receipt's own staging reads.
 const RESTORE_CHUNK_BYTES: usize = 64 * 1024;
@@ -82,7 +82,43 @@ pub(crate) async fn close_erasure_gate(
 }
 
 /// How many digests one transaction of [`erase_unreferenced`] locks.
-const ERASE_BATCH: usize = 100;
+pub(crate) const ERASE_BATCH: usize = 100;
+
+/// Reads every column that names a blob. A test compares it with the columns of the schema.
+///
+/// `privacy_deletion_items.blob_ref` is not here: it names what a deletion erases.
+pub const REFERENCES: &str = "SELECT DISTINCT named.hex FROM (
+      SELECT blob_ref #>> '{digest,hex}' AS hex FROM chatgpt_archive.exports
+      UNION ALL
+      SELECT blob_ref #>> '{digest,hex}' AS hex FROM chatgpt_archive.extracted_artifacts
+      UNION ALL
+      SELECT blob_ref #>> '{digest,hex}' AS hex FROM chatgpt_archive.assets
+      UNION ALL
+      SELECT blob_ref #>> '{digest,hex}' AS hex FROM chatgpt_archive.content_parts
+      UNION ALL
+      SELECT evidence_ref #>> '{digest,hex}' AS hex FROM chatgpt_archive.privacy_deletion_requests
+      UNION ALL
+      SELECT evidence_ref #>> '{digest,hex}' AS hex FROM chatgpt_archive.privacy_deletion_audits
+    ) named WHERE named.hex = ANY($1::text[])";
+
+/// The digests among `digests` that a row still names.
+///
+/// This is the one reference check. A deletion, an import that stopped and the daily pass all use
+/// it, so they cannot disagree.
+///
+/// # Errors
+///
+/// Returns the database error when the rows cannot be read.
+pub(crate) async fn referenced_among(
+    connection: &mut sqlx::PgConnection,
+    digests: &[&str],
+) -> Result<BTreeSet<String>, sqlx::Error> {
+    let named: Vec<String> = sqlx::query_scalar(REFERENCES)
+        .bind(digests)
+        .fetch_all(connection)
+        .await?;
+    Ok(named.into_iter().collect())
+}
 
 /// Erases each of `blobs` that no row names: the bytes of an import that was stopped.
 ///
@@ -94,26 +130,56 @@ pub(crate) async fn erase_unreferenced(
     store: &BlobStore,
     blobs: &[BlobRef],
 ) -> Result<(), ReparseError> {
-    let by_digest: BTreeMap<&str, &BlobRef> = blobs
-        .iter()
-        .map(|blob| (blob.digest.hex.as_str(), blob))
-        .collect();
-    let by_digest: Vec<(&str, &BlobRef)> = by_digest.into_iter().collect();
-    for batch in by_digest.chunks(ERASE_BATCH) {
-        let mut transaction = pool.begin().await?;
-        close_erasure_gate(&mut transaction).await?;
-        for (digest, _) in batch {
-            blob_lock(&mut transaction, digest).await?;
+    let digests: BTreeSet<&str> = blobs.iter().map(|blob| blob.digest.hex.as_str()).collect();
+    let digests: Vec<&str> = digests.into_iter().collect();
+    for batch in digests.chunks(ERASE_BATCH) {
+        let outcome = erase_batch(pool, store, batch, None).await?;
+        if let Some(error) = outcome.failed.into_iter().next() {
+            return Err(error.into());
         }
-        for (_, blob) in batch {
-            let encoded = serde_json::to_value(blob)?;
-            if !blob_is_referenced(&mut transaction, &encoded).await? {
-                store.erase(blob).await?;
-            }
-        }
-        transaction.commit().await?;
     }
     Ok(())
+}
+
+/// What [`erase_batch`] did.
+#[derive(Debug, Default)]
+pub(crate) struct Erasure {
+    pub(crate) erased: u64,
+    /// One error for each blob that no row names and that is still there.
+    pub(crate) failed: Vec<BlobStoreError>,
+}
+
+/// Erases each blob of one sorted batch that no row names, and that was written before
+/// `written_before` when there is such a limit. It looks at both under the locks.
+///
+/// # Errors
+///
+/// Returns the database error when a lock or a read fails.
+pub(crate) async fn erase_batch(
+    pool: &sqlx::PgPool,
+    store: &BlobStore,
+    batch: &[&str],
+    written_before: Option<SystemTime>,
+) -> Result<Erasure, sqlx::Error> {
+    let mut outcome = Erasure::default();
+    let mut transaction = pool.begin().await?;
+    close_erasure_gate(&mut transaction).await?;
+    for digest in batch {
+        blob_lock(&mut transaction, digest).await?;
+    }
+    let named = referenced_among(&mut transaction, batch).await?;
+    for digest in batch {
+        if named.contains(*digest) {
+            continue;
+        }
+        match store.erase_digest(digest, written_before).await {
+            Ok(true) => outcome.erased += 1,
+            Ok(false) => {}
+            Err(error) => outcome.failed.push(error),
+        }
+    }
+    transaction.commit().await?;
+    Ok(outcome)
 }
 
 /// The bytes a registrar still holds for a blob it is about to reference.

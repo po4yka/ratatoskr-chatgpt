@@ -20,6 +20,7 @@ The PostgreSQL schema `chatgpt_archive`, which only this service writes.
 | Evidence | `raw_records`, `extracted_artifacts`, `export_entity_observations`, `entity_versions`, `completeness_reports` |
 | Delivery | `outbox_events`, `inbox`, `announced_subjects`, `tombstones` |
 | Operator work | `privacy_deletion_requests`, `privacy_deletion_items`, `privacy_deletion_audits`, `reparse_runs`, `parser_migration_reports` |
+| Blob store | `database_origin`: when the database was created and when its blobs were last [swept](blob-storage.md#blobs-that-no-row-names) |
 
 No code writes `raw_records`, `message_relations` or `tombstones` yet.
 

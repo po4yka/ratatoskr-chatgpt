@@ -67,6 +67,35 @@ fn pointed_id(pointer: &str) -> Option<&str> {
         .find_map(|(at, _)| pointer.get(at..).and_then(leading_id))
 }
 
+/// An attachment as the `attachments` of a message name it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) struct NamedAttachment<'a> {
+    pub(crate) id: &'a str,
+    pub(crate) name: Option<&'a str>,
+    pub(crate) media_type: Option<&'a str>,
+}
+
+/// The attachments in the `attachments` of a message, each file id once. One without an id names no
+/// file.
+pub(crate) fn named(attachments: &Value) -> Vec<NamedAttachment<'_>> {
+    let mut found: Vec<NamedAttachment<'_>> = Vec::new();
+    for attachment in attachments.as_array().into_iter().flatten() {
+        let field = |name: &str| attachment.get(name).and_then(Value::as_str);
+        let Some(id) = field("id") else {
+            continue;
+        };
+        let id = pointed_id(id).unwrap_or(id);
+        if !found.iter().any(|file| file.id == id) {
+            found.push(NamedAttachment {
+                id,
+                name: field("name"),
+                media_type: field("mime_type").or_else(|| field("mimeType")),
+            });
+        }
+    }
+    found
+}
+
 /// The files that a message names: its attachments first, because they have names, and then every
 /// pointer in the content at any depth.
 pub(super) fn of_message(
@@ -81,21 +110,14 @@ pub(super) fn of_message(
         (Some("assistant" | "tool"), false) => FileKind::Generated,
         _ => FileKind::Unknown,
     };
-    for attachment in attachments.and_then(Value::as_array).into_iter().flatten() {
-        let field = |name: &str| attachment.get(name).and_then(Value::as_str);
-        let Some(id) = field("id") else {
-            continue;
-        };
-        let id = pointed_id(id).unwrap_or(id).to_owned();
-        if found.iter().any(|file| file.id == id) {
-            continue;
-        }
-        let media_type = field("mime_type").or_else(|| field("mimeType"));
-        let image = media_type.is_some_and(|value| value.starts_with("image/"));
+    for attachment in attachments.map_or_else(Vec::new, named) {
+        let image = attachment
+            .media_type
+            .is_some_and(|value| value.starts_with("image/"));
         found.push(FileReference {
-            name: field("name").map(str::to_owned),
-            media_type: media_type.map(str::to_owned),
-            ..FileReference::new(id, kind(image))
+            name: attachment.name.map(str::to_owned),
+            media_type: attachment.media_type.map(str::to_owned),
+            ..FileReference::new(attachment.id.to_owned(), kind(image))
         });
     }
     let mut pointers = Vec::new();

@@ -240,15 +240,14 @@ async fn a_second_upload_of_bytes_that_failed_permanently_is_reported_failed() {
         [] as [serde_json::Value; 0]
     );
 
-    let processed = worker
-        .process_pending_once()
-        .await
-        .expect("the pass succeeds");
-
-    assert_eq!(
-        processed, 1,
-        "the failed run owes the new operation a report"
-    );
+    drain(&worker).await;
+    let states: Vec<String> =
+        sqlx::query_scalar("SELECT state FROM chatgpt_archive.import_runs WHERE export_id = $1")
+            .bind(received.export)
+            .fetch_all(database.pool())
+            .await
+            .expect("the runs are readable");
+    assert_eq!(states, ["failed", "failed"], "the bytes were tried again");
     let queued = reports(&database, second).await;
     assert_eq!(queued.len(), 1, "exactly one failed report is queued");
     assert_eq!(queued[0]["payload"]["status"], "failed");

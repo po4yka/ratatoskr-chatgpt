@@ -259,7 +259,7 @@ impl ReceiptRepository for PostgresReceiptRepository {
         Box::pin(async move {
             let run_id: Option<(Uuid,)> = sqlx::query_as(
                 "SELECT id FROM chatgpt_archive.import_runs \
-                 WHERE export_id = $1 ORDER BY state = 'cancelled', started_at LIMIT 1",
+                 WHERE export_id = $1 ORDER BY state IN ('failed', 'quarantined', 'cancelled'), started_at LIMIT 1",
             )
             .bind(existing_export_id)
             .fetch_optional(&pool)

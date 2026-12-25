@@ -77,6 +77,15 @@ pub(super) fn stream_gaps(findings: &Findings) -> Result<Vec<AiGap>, ReparseErro
         .collect()
 }
 
+/// The gap of a reparse that no longer reads records which an earlier parser read.
+pub(crate) fn coverage_gap(count: u64) -> Result<Option<AiGap>, ReparseError> {
+    gap(
+        count,
+        "coverage_omission",
+        "Records that an earlier parser read are kept, but this parser does not read them.",
+    )
+}
+
 fn gap(count: u64, kind: &str, detail: &str) -> Result<Option<AiGap>, ReparseError> {
     if count == 0 {
         return Ok(None);

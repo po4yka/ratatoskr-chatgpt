@@ -263,7 +263,7 @@ async fn message_rows(
         .collect())
 }
 
-/// The parts of each message at its latest revision, in provider order.
+/// The parts of each message at the revision it shows, in provider order.
 async fn message_parts(
     transaction: &mut Tx<'_>,
     message_ids: &[Uuid],
@@ -274,9 +274,8 @@ async fn message_parts(
                 CASE WHEN p.part_kind = 'text' THEN p.payload END,
                 octet_length(p.payload::text)
          FROM chatgpt_archive.content_parts p
+         JOIN chatgpt_archive.messages m ON m.id = p.message_id AND m.content_revision = p.revision
          WHERE p.message_id = ANY($1)
-           AND p.revision = (SELECT max(x.revision) FROM chatgpt_archive.content_parts x
-                             WHERE x.message_id = p.message_id)
          ORDER BY p.message_id, p.ordinal",
     )
     .bind(message_ids)

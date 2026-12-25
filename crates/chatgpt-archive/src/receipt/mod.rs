@@ -435,21 +435,14 @@ impl ArchiveReceiver {
             .await
             .map_err(ReceiptError::Repository)?
         {
-            if let Some(operation) = platform_operation {
-                self.repository
-                    .bind_platform_operation(existing_export_id, operation)
-                    .await
-                    .map_err(ReceiptError::Repository)?;
-            }
-            self.repository
-                .mark_run(context.run_id, &ImportState::Hashed, ImportState::Duplicate)
-                .await
-                .map_err(ReceiptError::Repository)?;
-            return Ok(ReceiptOutcome::Duplicate {
-                existing_export_id,
-                sha256_hex: context.sha256_hex,
-                byte_length: context.byte_length,
-            });
+            return self
+                .settle_duplicate(
+                    context,
+                    existing_export_id,
+                    platform_operation,
+                    staging_path,
+                )
+                .await;
         }
 
         let blob_ref_json = self
@@ -478,24 +471,47 @@ impl ArchiveReceiver {
                 byte_length: context.byte_length,
             }),
             Err(RepositoryError::DuplicateExisting { existing_export_id }) => {
-                if let Some(operation) = platform_operation {
-                    self.repository
-                        .bind_platform_operation(existing_export_id, operation)
-                        .await
-                        .map_err(ReceiptError::Repository)?;
-                }
-                self.repository
-                    .mark_run(context.run_id, &ImportState::Hashed, ImportState::Duplicate)
-                    .await
-                    .map_err(ReceiptError::Repository)?;
-                Ok(ReceiptOutcome::Duplicate {
+                self.settle_duplicate(
+                    context,
                     existing_export_id,
-                    sha256_hex: context.sha256_hex,
-                    byte_length: context.byte_length,
-                })
+                    platform_operation,
+                    staging_path,
+                )
+                .await
             }
             Err(other) => Err(ReceiptError::Repository(other)),
         }
+    }
+
+    /// Ends a run whose bytes the account already has, and binds its operation to that export.
+    ///
+    /// Bytes that the store lost are stored again: the user has just sent the only copy.
+    async fn settle_duplicate(
+        &self,
+        context: HashedContext,
+        existing_export_id: Uuid,
+        platform_operation: Option<PlatformOperation>,
+        staging_path: &Path,
+    ) -> Result<ReceiptOutcome, ReceiptError> {
+        if !self.blob.holds(&context.sha256_hex) {
+            self.publish_staged(&context.media_type, staging_path)
+                .await?;
+        }
+        if let Some(operation) = platform_operation {
+            self.repository
+                .bind_platform_operation(existing_export_id, operation)
+                .await
+                .map_err(ReceiptError::Repository)?;
+        }
+        self.repository
+            .mark_run(context.run_id, &ImportState::Hashed, ImportState::Duplicate)
+            .await
+            .map_err(ReceiptError::Repository)?;
+        Ok(ReceiptOutcome::Duplicate {
+            existing_export_id,
+            sha256_hex: context.sha256_hex,
+            byte_length: context.byte_length,
+        })
     }
 
     /// Publishes staged bytes through the content-addressed store by

@@ -48,6 +48,8 @@ First a content-free evidence document with the request id, the scope and the to
 
 Tests: `crates/chatgpt-archive/tests/privacy_deletion_resume.rs`, `crates/chatgpt-archive/tests/privacy_deletion_closure.rs`.
 
+A blob that an import had failed to erase before is in no inventory. [The daily pass](blob-storage.md#blobs-that-no-row-names) erases it.
+
 ## References to deleted exports
 
 - The `platform_operation_imports` and `reparse_runs` rows of a deleted export go with it, and so do the [cancels](import-cancel.md) of its operations.
@@ -68,12 +70,13 @@ Tests: `crates/chatgpt-archive/tests/privacy_deletion_closure.rs`, `crates/chatg
 
 A project or conversation that a retained export also holds stays, with only the content that retained exports presented. This covers its row, its content-part and revision history, its version snapshots and its announced fact.
 
-- When it held a version that only deleted exports presented, step 1 rebuilds it: a project from the newest retained version, a conversation from the retained versions in export order. Text that only a deleted export held is gone.
-- When the last fact about it names a deleted archive, an `updated` fact follows the tombstone. It is stamped at least 1 ms later and names the earliest retained export that presented the content the record holds now. It goes to the owner in the ledger row of that retained archive. A record whose last fact already names a retained archive is left alone.
+- When it held a version that only deleted exports presented, also one that is left only in its revision history, step 1 rebuilds it: a project from the retained version that arrived last, a conversation from the retained versions with the [rule of the import](import-state.md#which-content-is-current), so the one that the provider changed last is current. Text that only a deleted export held is gone.
+- When the last fact about it names a deleted archive, an `updated` fact follows the tombstone. It is stamped at least 1 ms later and names the earliest retained export that presented the content the record holds now. It goes to the owner in the ledger row of that retained archive. A record whose last fact names a retained archive is left alone when that fact still says what the record says. An older archive that added a message to a conversation announced content of another archive, so when that fact holds something that is gone, all facts of the conversation leave the outbox and the stream, and the `updated` fact replaces them. Of a conversation that was rebuilt, each earlier fact that says something else than the record leaves the outbox and the stream too.
+- A file that a deleted export named gets the name and the media type of the conversations that stay, or none.
 - The tombstone and this repair commit together. The `ai_archive.archive.imported.v1` rows of the deleted exports leave the outbox.
 - When every export of the account is deleted, no record is announced again and no version snapshot remains.
 
-Tests: `crates/chatgpt-archive/tests/privacy_deletion_survivors.rs`, `crates/chatgpt-archive/tests/privacy_deletion_survivor_content.rs`.
+Tests: `crates/chatgpt-archive/tests/privacy_deletion_survivors.rs`, `crates/chatgpt-archive/tests/privacy_deletion_survivor_content.rs`, `crates/chatgpt-archive/tests/one_rule.rs`.
 
 ## Tombstones
 

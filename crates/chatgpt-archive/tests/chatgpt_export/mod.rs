@@ -3,8 +3,12 @@
 #![allow(
     dead_code,
     clippy::expect_used,
+    clippy::indexing_slicing,
     reason = "shared fixtures; each test binary uses a different subset"
 )]
+
+pub(crate) mod releases;
+pub(crate) mod talks;
 
 use serde_json::{Map, Value, json};
 

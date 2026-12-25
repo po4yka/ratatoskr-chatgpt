@@ -1,5 +1,5 @@
 //! The supervised tasks of the process: the probes of the database and of the blob store, the
-//! import worker, the relay of the outbox and the consumers of the deletion acknowledgements and of the
+//! import worker, the sweep of the blob store, the relay of the outbox and the consumers of the deletion acknowledgements and of the
 //! cancels.
 //!
 //! `ratatoskr-service-runtime` restarts a task that stops and withdraws readiness meanwhile. The
@@ -10,6 +10,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
+use ratatoskr_chatgpt_archive::blob_sweep::{BlobSweeper, SweepAges};
 use ratatoskr_chatgpt_archive::deletion_ack::consumer::{self, AckHandler};
 use ratatoskr_chatgpt_archive::operation_cancel::{self, CancelHandler};
 use ratatoskr_chatgpt_archive::receipt::ArchiveEventOutbox;
@@ -31,6 +32,15 @@ const PROBE_INTERVAL: Duration = Duration::from_secs(5);
 const RELAY_INTERVAL: Duration = Duration::from_secs(2);
 /// The pause between two looks for a received archive.
 const IMPORT_INTERVAL: Duration = Duration::from_millis(250);
+/// The pause between two passes over the blob store.
+const SWEEP_INTERVAL: Duration = Duration::from_hours(24);
+/// From which age a blob without a row is erased. The month gives the operator time to see in the
+/// log that a restored database does not know the archives after the backup. It has one day more,
+/// because a pass looks at no file of the last day.
+const SWEEP_AGES: SweepAges = SweepAges {
+    raw_archive: Duration::from_hours(31 * 24),
+    other: Duration::from_hours(24),
+};
 
 /// The event bus of the service and the relay that publishes to it.
 #[derive(Debug)]
@@ -53,6 +63,7 @@ pub(crate) struct Workers {
     pub(crate) blob_store: BlobStore,
     pub(crate) database: Option<Arc<Database>>,
     pub(crate) importer: Option<InitialImportWorker>,
+    pub(crate) sweeper: Option<BlobSweeper>,
     pub(crate) event_bus: Option<EventBus>,
     /// Where every task reports.
     pub(crate) readiness: Readiness,
@@ -71,6 +82,9 @@ impl Workers {
         spawn_blob_store_probe(&mut tasks, self.blob_store);
         if let Some(database) = self.database {
             spawn_database_probe(&mut tasks, database);
+        }
+        if let Some(sweeper) = self.sweeper {
+            spawn_sweep(&mut tasks, sweeper);
         }
         if let Some(importer) = self.importer {
             spawn_importer(&mut tasks, importer);
@@ -140,6 +154,27 @@ fn spawn_blob_store_probe(tasks: &mut Supervisor, blob_store: BlobStore) {
                     attempt.component.ready();
                 } else {
                     attempt.component.down("not_writable");
+                }
+            }
+            Ok(())
+        }
+    });
+}
+
+/// Erases the blobs that no row names, at the start and then once a day.
+///
+/// A failed pass does not change readiness: the archive works, and the next pass looks again.
+fn spawn_sweep(tasks: &mut Supervisor, sweeper: BlobSweeper) {
+    tasks.spawn("blob_sweep", move |attempt| {
+        let sweeper = sweeper.clone();
+        async move {
+            attempt.component.ready();
+            let mut rounds = Rounds::new(SWEEP_INTERVAL, &attempt);
+            while rounds.next().await {
+                // A batch is one transaction, so a shutdown can drop the pass at any point.
+                let pass = sweeper.sweep(SWEEP_AGES);
+                if let Some(Err(error)) = attempt.shutdown.run_until_cancelled(pass).await {
+                    tracing::warn!(%error, "blob sweep deferred");
                 }
             }
             Ok(())

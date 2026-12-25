@@ -1,11 +1,11 @@
 //! The versions of the records that cumulative exports share (XR-021 CONTRACTS.md R3-06).
 //!
 //! A project or conversation is one row per account however many exports contain it, and the row
-//! holds the newest content. Each export that observes the record names the digest of the
-//! version it presented, and `entity_versions` keeps one snapshot per distinct digest. A privacy
+//! holds the content that the provider changed last. Each export that observes the record names the
+//! digest of the version it presented, and `entity_versions` keeps one snapshot per distinct digest. A privacy
 //! deletion that removes the export which wrote the newest content restores the row from the
 //! snapshots the retained exports still name, so no content that only a deleted export held
-//! survives (see `privacy_deletion::restore`).
+//! survives (see `record_restore`).
 
 use serde::{Deserialize, Serialize};
 use sha2::Digest as _;
@@ -13,6 +13,7 @@ use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
 use crate::ParsedConversation;
+use crate::normalized_persist::{ExportScope, storable_epoch};
 
 type Tx<'a> = Transaction<'a, Postgres>;
 
@@ -52,6 +53,100 @@ pub(crate) struct ConversationVersion {
     pub(crate) parser_version: String,
 }
 
+/// What a conversation that an export presents is to the row of the account.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Standing {
+    /// The row holds this content.
+    Current,
+    /// The row holds other content that wins over this one: this version is history.
+    Past,
+}
+
+/// Whether the provider wrote `time` before `other`, both in epoch seconds. Without two times there
+/// is no answer, and the version that comes last is the current one.
+pub(crate) fn is_older(time: Option<f64>, other: Option<f64>) -> bool {
+    matches!((time, other), (Some(time), Some(other)) if time < other)
+}
+
+/// The version of a record that an export has presented until now.
+pub(crate) struct Presented {
+    pub(crate) digest: String,
+    /// Whether this transaction read it, so that the archive holds the record twice.
+    pub(crate) read_now: bool,
+    /// The conversation itself, or `None` for a project.
+    pub(crate) conversation: Option<ParsedConversation>,
+}
+
+/// What `export_id` presented of a record before it is read now.
+pub(crate) async fn presented(
+    transaction: &mut Tx<'_>,
+    scope: &ExportScope<'_>,
+    kind: &str,
+    external_id: &str,
+) -> Result<Option<Presented>, VersionError> {
+    let row: Option<(String, bool, Option<serde_json::Value>)> = sqlx::query_as(
+        "SELECT o.content_digest, o.observed_at = now(), v.snapshot -> 'conversation'
+         FROM (SELECT 'project' AS kind, id FROM chatgpt_archive.projects
+               WHERE account_id = $1 AND external_id = $4
+               UNION ALL
+               SELECT 'conversation', id FROM chatgpt_archive.conversations
+               WHERE account_id = $1 AND external_id = $4) r
+         JOIN chatgpt_archive.export_entity_observations o
+           ON o.export_id = $2 AND o.entity_kind = r.kind AND o.entity_id = r.id
+         LEFT JOIN chatgpt_archive.entity_versions v
+           ON v.entity_kind = r.kind AND v.entity_id = r.id AND v.content_digest = o.content_digest
+         WHERE r.kind = $3 AND o.content_digest IS NOT NULL",
+    )
+    .bind(scope.account_id)
+    .bind(scope.export_id)
+    .bind(kind)
+    .bind(external_id)
+    .fetch_optional(&mut **transaction)
+    .await?;
+    row.map(|(digest, read_now, conversation)| {
+        Ok(Presented {
+            digest,
+            read_now,
+            conversation: conversation.map(serde_json::from_value).transpose()?,
+        })
+    })
+    .transpose()
+}
+
+/// The digest that the row of a conversation has to show: that of the content which the provider
+/// changed last. The archives count in the order in which they were received, so the later one
+/// wins without two different times. The caller holds the tenant lock.
+pub(crate) async fn winning_digest(
+    transaction: &mut Tx<'_>,
+    conversation_id: Uuid,
+) -> Result<Option<String>, sqlx::Error> {
+    let versions: Vec<(String, Option<f64>)> = sqlx::query_as(
+        "SELECT o.content_digest,
+                (v.snapshot #>> '{conversation,updated_at_epoch_seconds}')::double precision
+         FROM chatgpt_archive.export_entity_observations o
+         JOIN chatgpt_archive.exports e ON e.id = o.export_id
+         JOIN chatgpt_archive.entity_versions v
+           ON v.entity_kind = o.entity_kind AND v.entity_id = o.entity_id
+          AND v.content_digest = o.content_digest
+         WHERE o.entity_kind = 'conversation' AND o.entity_id = $1
+         ORDER BY e.received_at, e.id",
+    )
+    .bind(conversation_id)
+    .fetch_all(&mut **transaction)
+    .await?;
+    let mut shown: Option<(String, Option<f64>)> = None;
+    for (digest, time) in versions {
+        let time = storable_epoch(time);
+        if !shown
+            .as_ref()
+            .is_some_and(|(_, latest)| is_older(time, *latest))
+        {
+            shown = Some((digest, time));
+        }
+    }
+    Ok(shown.map(|(digest, _)| digest))
+}
+
 /// Records that `export_id` observed the record and which version of it the export presented.
 pub(crate) async fn observe(
     transaction: &mut Tx<'_>,
@@ -64,7 +159,9 @@ pub(crate) async fn observe(
         "INSERT INTO chatgpt_archive.export_entity_observations
          (export_id, entity_kind, entity_id, content_digest) VALUES ($1, $2, $3, $4)
          ON CONFLICT (export_id, entity_kind, entity_id)
-         DO UPDATE SET content_digest = EXCLUDED.content_digest",
+         DO UPDATE SET observed_at = now(),
+                       content_digest = COALESCE(EXCLUDED.content_digest,
+                           chatgpt_archive.export_entity_observations.content_digest)",
     )
     .bind(export_id)
     .bind(kind)
@@ -132,7 +229,7 @@ pub(crate) async fn keep_project_version(
     Ok(())
 }
 
-/// Keeps a conversation's version and makes the conversation row name it as its current content.
+/// Keeps a conversation's version, current or not.
 ///
 /// # Errors
 ///
@@ -151,7 +248,6 @@ pub(crate) async fn keep_conversation_version(
         serde_json::to_value(version)?,
     )
     .await?;
-    set_conversation_digest(transaction, conversation_id, digest).await?;
     Ok(())
 }
 
@@ -167,6 +263,23 @@ pub(crate) async fn set_conversation_digest(
         .execute(&mut **transaction)
         .await?;
     Ok(())
+}
+
+/// Whether the history of a conversation has a revision with this digest.
+pub(crate) async fn has_revision(
+    transaction: &mut Tx<'_>,
+    conversation_id: Uuid,
+    digest: &str,
+) -> Result<bool, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT EXISTS (SELECT 1 FROM chatgpt_archive.revisions
+                        WHERE entity_table = 'conversations' AND entity_id = $1
+                          AND payload ->> 'digest' = $2)",
+    )
+    .bind(conversation_id)
+    .bind(digest)
+    .fetch_one(&mut **transaction)
+    .await
 }
 
 /// Appends a revision of a conversation to its history when `digest` is not already the latest.

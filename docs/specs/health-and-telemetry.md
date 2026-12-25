@@ -20,6 +20,7 @@ What the operator listener (`RATATOSKR__ADMIN__LISTEN_ADDRESS`) reports about th
 | `blob_store` | always | the last probe could write; one runs every 5 seconds | `not_writable` |
 | `database` | a database is configured | the last probe answered; one runs every 5 seconds | `unreachable` |
 | `initial_import_worker` | the receipt is mounted | the last import pass succeeded | `import_failed` |
+| `blob_sweep` | a database is configured | the task runs; a failed pass is logged and changes nothing | |
 | `outbox` | the event bus is configured | the last pass that needed the broker published | `publish_failed` |
 | `bus` | the event bus is configured | the first connection of the consumers was made | `disconnected` |
 | `ratatoskr_chatgpt_deletion_acks` | the first connection was made | the consumer reads its durable | `message_overdue` |
@@ -32,6 +33,7 @@ Every task can also be `starting`, `restarting` or `stopped`. An outage of Knowl
 - `ratatoskr-service-runtime` supervises the tasks. One that fails, returns or panics is logged and starts again after 1 second, then after twice as long each time, up to 30 seconds. The process goes on, and readiness fails meanwhile.
 - So a missing or changed durable, a lost broker and an outbox row that can never be published make the service not ready and do not end it. It is ready again when the cause is gone.
 - The relay of the outbox is this service's own and not the one of the crate. An erasure needs the stream sequence of every published copy of a fact and waits for a publication in flight, and a tombstone is sent again until Knowledge answers. ADR-0012 of `ratatoskr-contracts` records this.
+- `blob_sweep` erases [what no row names](blob-storage.md#blobs-that-no-row-names), at the start and then every 24 hours.
 - The relay reads the NKey seed for each new connection of its own. The consumers keep the seed of their first connection, so a rotated seed needs a restart.
 
 ## Lifecycle
@@ -44,6 +46,6 @@ Every task can also be `starting`, `restarting` or `stopped`. An outage of Knowl
 ## Telemetry
 
 - Logs are JSON lines on stdout and nothing else is written there. `RATATOSKR__TELEMETRY__LOG_FILTER` sets the filter.
-- `chatgpt_build_info` names the running build. The counters `chatgpt_archive_import_passes_total` and `chatgpt_archive_operation_report_publications_total` count failed passes under `outcome="failed"`.
+- `chatgpt_build_info` names the running build. The counters `chatgpt_archive_import_passes_total` and `chatgpt_archive_operation_report_publications_total` count failed passes under `outcome="failed"`. `chatgpt_archive_swept_blobs_total` counts the blobs that the [daily pass](blob-storage.md#blobs-that-no-row-names) erased.
 
 Tests: `crates/chatgpt-archive/tests/admin_routes.rs`, `services/chatgpt-archive/tests/boot.rs`, `services/chatgpt-archive/tests/supervision.rs`.

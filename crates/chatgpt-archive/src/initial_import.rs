@@ -2,32 +2,30 @@
 
 use std::sync::Arc;
 
-use bytes::Bytes;
-
-use ratatoskr_ai_archive_contracts::AiGap;
 use ratatoskr_identifiers::BlobRef;
 use sqlx::PgPool;
 use uuid::Uuid;
 
-use crate::contract_projection::{FactScope, HeadPolicy, project_import_facts};
-use crate::normalized_persist::{ExportScope, persist_records};
-use crate::operation_cancel::{is_abandoned, restart_cancelled, settle_next};
+use crate::contract_projection::{FactScope, HeadPolicy};
+use crate::normalized_persist::ExportScope;
+use crate::operation_cancel::{is_abandoned, settle_next};
 use crate::owner::OwnerResolver;
 use crate::privacy_deletion::service::lock_tenant;
 use crate::receipt::report::ImportSummary;
-use crate::reparse::{
-    ReparseError, ReparsePlan, compare, current_projection, persist_artifacts, read_artifacts,
-};
+use crate::reparse::ReparseError;
 use crate::{
-    AcquisitionMode, ArchiveInspector, ArchiveInventory, ArchiveLimits, BlobStore,
-    ParserExecutionError, ParserExecutionInput, ParserId, ParserRegistry,
+    AcquisitionMode, ArchiveInspector, ArchiveLimits, BlobStore, ParserExecutionError, ParserId,
+    ParserRegistry,
 };
 
+mod again;
+mod evidence;
 mod gaps;
 mod report;
-mod stream;
 
-use gaps::{import_gaps, import_summary};
+use again::import_again;
+pub(crate) use evidence::Reading;
+pub(crate) use gaps::coverage_gap;
 pub(crate) use report::report_cancelled;
 use report::{
     enqueue_failed_reports, enqueue_operation_reports, enqueue_operation_reports_in,
@@ -36,34 +34,22 @@ use report::{
 
 /// One received archive and the run that imports it.
 #[derive(Debug)]
-struct Pending {
+pub(crate) struct Pending {
     run: Uuid,
     export: Uuid,
     archive: Uuid,
     tenant: Uuid,
 }
 
-/// What a finished import says about itself.
-#[derive(Debug)]
-struct Outcome<'a> {
-    parser: &'a ParserId,
-    schema_id: &'a str,
-    summary: ImportSummary,
-    counts: serde_json::Value,
-    gaps: Vec<AiGap>,
-    missing_assets: u64,
-    unknown_records: u64,
-}
-
 /// Restart-safe executor for raw archives whose receipt transaction reached `stored`.
 #[derive(Debug, Clone)]
 pub struct InitialImportWorker {
-    pool: PgPool,
-    blobs: BlobStore,
-    registry: Arc<ParserRegistry>,
-    limits: ArchiveLimits,
+    pub(crate) pool: PgPool,
+    pub(crate) blobs: BlobStore,
+    pub(crate) registry: Arc<ParserRegistry>,
+    pub(crate) limits: ArchiveLimits,
     owners: OwnerResolver,
-    max_event_bytes: u64,
+    pub(crate) max_event_bytes: u64,
 }
 
 impl InitialImportWorker {
@@ -115,7 +101,7 @@ impl InitialImportWorker {
     ///
     /// Returns [`ReparseError`] when durable evidence, parsing, or persistence fails.
     pub async fn process_pending_once(&self) -> Result<usize, ReparseError> {
-        if settle_next(&self.pool, &self.owners).await? || restart_cancelled(&self.pool).await? {
+        if settle_next(&self.pool, &self.owners).await? || import_again(&self.pool).await? {
             return Ok(1);
         }
         let row: Option<(Uuid, Uuid, Uuid, Uuid, serde_json::Value, String, String)> =
@@ -126,7 +112,7 @@ impl InitialImportWorker {
                  JOIN chatgpt_archive.exports e ON e.id = r.export_id
                  WHERE (r.state IN ('stored', 'inspected', 'parsed', 'reconciled')
                         AND (r.next_attempt_at IS NULL OR r.next_attempt_at <= now()))
-                    OR (r.state IN ('completed', 'partial', 'failed') AND EXISTS (
+                    OR (r.state IN ('completed', 'partial') AND EXISTS (
                         SELECT 1 FROM chatgpt_archive.platform_operation_imports p
                         WHERE p.import_run_id = r.id AND p.reported_at IS NULL))
                  ORDER BY COALESCE(r.next_attempt_at, r.started_at), r.id
@@ -138,15 +124,6 @@ impl InitialImportWorker {
             return Ok(0);
         };
 
-        if state == "failed" {
-            // A duplicate upload bound its operation to a run that already failed for good: the
-            // operation owes the same failed report (XR-021 CONTRACTS.md R3-04 rule 2).
-            let mut tx = self.pool.begin().await?;
-            lock_tenant(&mut tx, tenant_id).await?;
-            enqueue_failed_reports(&mut tx, run_id, export_id, tenant_id).await?;
-            tx.commit().await?;
-            return Ok(1);
-        }
         if matches!(state.as_str(), "completed" | "partial") {
             let summary = load_import_summary(&self.pool, run_id).await?;
             enqueue_operation_reports(
@@ -198,129 +175,29 @@ impl InitialImportWorker {
                 return Err(ReparseError::Conflict);
             }
         };
-        if crate::chatgpt_export::is_parser(&selected) {
-            return self.import_stream(pending, &raw, &selected).await;
-        }
-        let (plan, stored_artifacts) = self
-            .build_initial_plan(pending, raw, inventory, acquisition, selected)
+        let mut stored = Vec::new();
+        let evidence = self
+            .prepare(&raw, &inventory, acquisition, &selected, &mut stored)
             .await?;
-        self.persist_initial_plan(pending, &plan, &stored_artifacts)
-            .await
-    }
-
-    async fn build_initial_plan(
-        &self,
-        pending: &Pending,
-        raw: BlobRef,
-        inventory: ArchiveInventory,
-        acquisition: AcquisitionMode,
-        selected: ParserId,
-    ) -> Result<(ReparsePlan, Vec<BlobRef>), ReparseError> {
-        let parser = self
-            .registry
-            .find_exact(&selected, &inventory, acquisition)
-            .ok_or(ReparseError::Conflict)?;
-        let artifacts = read_artifacts(&self.blobs, &raw, &inventory).await?;
-        let parsed = parser
-            .execute(ParserExecutionInput {
-                inventory: &inventory,
-                artifacts: &artifacts,
-                raw_archive: &raw,
-                blobs: &self.blobs,
-            })
-            .await?;
-        if parsed.parser != selected {
-            return Err(ReparseError::Conflict);
-        }
-
-        let mut stored_artifacts = Vec::new();
-        for artifact in &artifacts {
-            stored_artifacts.push(
-                self.blobs
-                    .store(
-                        "application/octet-stream",
-                        futures_util::stream::iter([Ok::<Bytes, std::io::Error>(
-                            artifact.bytes.clone(),
-                        )]),
-                    )
-                    .await?,
-            );
-        }
-        let current = current_projection(&self.pool, pending.export).await?;
-        let report = compare(
-            pending.archive,
-            selected,
-            raw.digest.hex.as_str().to_owned(),
-            &current,
-            &parsed,
-        );
-        Ok((
-            ReparsePlan {
-                report,
-                registry_fingerprint: String::new(),
-                input_projection_fingerprint: String::new(),
-                tenant_id: pending.tenant,
-                export_id: pending.export,
-                raw_ref: raw,
-                inventory,
-                artifacts,
-                parsed,
-            },
-            stored_artifacts,
-        ))
-    }
-
-    async fn persist_initial_plan(
-        &self,
-        pending: &Pending,
-        plan: &ReparsePlan,
-        stored_artifacts: &[BlobRef],
-    ) -> Result<(), ReparseError> {
-        let gaps = import_gaps(&plan.parsed)?;
-        let summary = import_summary(&plan.parsed, gaps.len());
         let Some(mut tx) = self.begin(pending).await? else {
             return Ok(());
         };
-        persist_artifacts(&mut tx, &self.blobs, plan, stored_artifacts).await?;
-        persist_records(
-            &mut tx,
-            &ExportScope {
-                account_id: plan.tenant_id,
-                export_id: plan.export_id,
-                parser: &plan.parsed.parser,
-            },
-            &plan.parsed,
-        )
-        .await?;
-        let missing_assets = plan
-            .parsed
-            .assets
-            .iter()
-            .filter(|asset| asset.blob.is_none())
-            .count();
-        let finished = self
-            .finish(
-                tx,
-                pending,
-                Outcome {
-                    parser: &plan.parsed.parser,
-                    schema_id: &plan.parsed.schema_id,
-                    counts: serde_json::json!({
-                        "conversations": summary.conversation_count,
-                        "messages": summary.message_count,
-                        "assets": summary.asset_count,
-                        "gaps": summary.gap_count,
-                    }),
-                    summary,
-                    gaps,
-                    missing_assets: u64::try_from(missing_assets).unwrap_or(u64::MAX),
-                    unknown_records: u64::try_from(plan.parsed.raw_records.len())
-                        .unwrap_or(u64::MAX),
-                },
-            )
+        let scope = ExportScope {
+            account_id: pending.tenant,
+            export_id: pending.export,
+            parser: &selected,
+        };
+        let reading = self
+            .store_evidence(&mut tx, &scope, evidence, Some(pending), &mut stored)
             .await?;
+        let finished = if let Some(reading) = reading {
+            self.finish(tx, pending, &selected, reading).await?
+        } else {
+            tx.rollback().await?;
+            false
+        };
         if !finished {
-            self.discard(stored_artifacts).await?;
+            self.discard(&stored).await?;
         }
         Ok(())
     }
@@ -374,66 +251,26 @@ impl InitialImportWorker {
         &self,
         mut tx: sqlx::Transaction<'static, sqlx::Postgres>,
         pending: &Pending,
-        outcome: Outcome<'_>,
+        parser: &ParserId,
+        reading: Reading,
     ) -> Result<bool, ReparseError> {
-        let complete = outcome.gaps.is_empty();
-        sqlx::query(
-            "INSERT INTO chatgpt_archive.completeness_reports
-             (id, import_run_id, status, counts, warnings, gaps, missing_assets,
-              unknown_variants)
-             VALUES ($1, $2, $3, $4, '[]'::jsonb, $5, $6, $7)
-             ON CONFLICT (import_run_id) DO NOTHING",
-        )
-        .bind(Uuid::now_v7())
-        .bind(pending.run)
-        .bind(if complete {
-            "complete"
-        } else {
-            "structurally_partial"
-        })
-        .bind(outcome.counts)
-        .bind(serde_json::to_value(&outcome.gaps)?)
-        .bind(i32::try_from(outcome.missing_assets).unwrap_or(i32::MAX))
-        .bind(i32::try_from(outcome.unknown_records).unwrap_or(i32::MAX))
-        .execute(&mut *tx)
-        .await?;
-        sqlx::query(
-            "UPDATE chatgpt_archive.import_runs
-             SET state = $2, parser_name = $3, parser_version = $4, schema_id = $5,
-                 finished_at = now() WHERE id = $1",
-        )
-        .bind(pending.run)
-        .bind(if complete { "completed" } else { "partial" })
-        .bind(&outcome.parser.name)
-        .bind(&outcome.parser.version)
-        .bind(outcome.schema_id)
-        .execute(&mut *tx)
-        .await?;
-        let projected = project_import_facts(
-            &mut tx,
-            &self.owners,
-            &FactScope {
-                archive_id: pending.archive,
-                export_id: pending.export,
-                account_id: pending.tenant,
-                parser: outcome.parser,
-                head: HeadPolicy::Always,
-                max_event_bytes: self.max_event_bytes,
-            },
-        )
-        .await?;
+        Self::record_outcome(&mut tx, pending.run, parser, &reading).await?;
         // The terminal report is built in this transaction, from this projection, so a fact that
-        // was left out is reported with the import and never silently lost. The count is also
-        // stored with the completeness report for a late Platform correlation.
-        sqlx::query(
-            "UPDATE chatgpt_archive.completeness_reports
-             SET counts = counts || jsonb_build_object('facts_too_large', $2::bigint)
-             WHERE import_run_id = $1",
-        )
-        .bind(pending.run)
-        .bind(i64::from(projected.too_large))
-        .execute(&mut *tx)
-        .await?;
+        // was left out is reported with the import and never silently lost.
+        let facts_too_large = self
+            .announce(
+                &mut tx,
+                pending.run,
+                &FactScope {
+                    archive_id: pending.archive,
+                    export_id: pending.export,
+                    account_id: pending.tenant,
+                    parser,
+                    head: HeadPolicy::Always,
+                    max_event_bytes: self.max_event_bytes,
+                },
+            )
+            .await?;
         // A cancel that comes after this lock waits for the commit and finds its operation
         // reported. One that came before is found here, because the reports mark the operations and
         // the check reads only unmarked ones.
@@ -449,8 +286,8 @@ impl InitialImportWorker {
             pending.archive,
             pending.tenant,
             ImportSummary {
-                facts_too_large: projected.too_large,
-                ..outcome.summary
+                facts_too_large,
+                ..reading.summary
             },
         )
         .await?;

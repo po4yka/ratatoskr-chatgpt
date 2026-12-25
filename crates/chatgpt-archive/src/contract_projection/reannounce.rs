@@ -6,11 +6,11 @@
 //! what a retained export still holds. Each such survivor is announced again as an update whose
 //! provenance names the earliest retained export that presented the content the record holds,
 //! stamped after the tombstone so a consumer applies it afterwards. The content itself was put
-//! back to a version a retained export presented before this runs (`privacy_deletion::restore`).
+//! back to a version a retained export presented before this runs (`record_restore`).
 
 use ratatoskr_ai_archive_contracts::{
-    AiArchiveProvenance, AiConversationUpdated, AiProjectUpdated, AiProvider, ParserName,
-    ParserVersion,
+    AiArchiveProvenance, AiConversation, AiConversationUpdated, AiProjectUpdated, AiProvider,
+    ParserName, ParserVersion,
 };
 use ratatoskr_identifiers::{BlobRef, Extensions, TenantRef, WireTimestamp};
 
@@ -48,6 +48,84 @@ impl Survivors {
     pub(crate) fn is_empty(&self) -> bool {
         self.projects.is_empty() && self.conversations.is_empty()
     }
+
+    /// Adds the retained conversations whose latest fact, under a retained archive, no longer says
+    /// what the restored row says. Returns the outbox ids of the facts that have to go: all of such
+    /// a conversation, which the new fact replaces, and of one that the deletion wrote again
+    /// (`rebuilt`) each that says something else than the row.
+    ///
+    /// An older archive that brings a message to newer content announces that content under its
+    /// own name, so such a fact can hold text that only a deleted archive had. It must run AFTER
+    /// the retained versions are restored.
+    pub(crate) async fn add_outdated(
+        &mut self,
+        transaction: &mut Tx<'_>,
+        deletion: &Deletion,
+        rebuilt: &[Uuid],
+    ) -> Result<Vec<i64>, ProjectionError> {
+        let mut dropped = Vec::new();
+        for id in retained(transaction, deletion.request_id, "conversation").await? {
+            let announced_again = self.conversations.contains(&id);
+            let is_rebuilt = rebuilt.contains(&id);
+            if announced_again && !is_rebuilt {
+                continue;
+            }
+            // Only a conversation that was written again can have earlier facts with other text.
+            let facts: Vec<(i64, Option<serde_json::Value>)> = sqlx::query_as(
+                "SELECT id, payload #> '{payload,conversation}' FROM chatgpt_archive.outbox_events
+                 WHERE aggregate_id = $1 AND event_type = ANY($2) ORDER BY id DESC
+                 LIMIT CASE WHEN $3 THEN NULL ELSE 1 END",
+            )
+            .bind(id)
+            .bind(CONVERSATION_TYPES.as_slice())
+            .bind(is_rebuilt)
+            .fetch_all(&mut **transaction)
+            .await?;
+            if facts.is_empty() {
+                continue;
+            }
+            let Some(row) = messages::conversation_rows_of(transaction, &[id])
+                .await?
+                .pop()
+            else {
+                continue;
+            };
+            let Some((_, _, conversation)) =
+                restored_conversation(transaction, deletion, row).await?
+            else {
+                continue;
+            };
+            let mut other = Vec::new();
+            for (fact, announced) in facts {
+                let announced: Option<AiConversation> =
+                    announced.map(serde_json::from_value).transpose()?;
+                other.push((fact, announced.as_ref() != Some(&conversation)));
+            }
+            if !announced_again && other.first().is_some_and(|(_, differs)| *differs) {
+                self.conversations.push(id);
+                dropped.extend(conversation_facts(transaction, id).await?);
+            } else {
+                let differing = other.into_iter().filter(|(_, differs)| *differs);
+                dropped.extend(differing.map(|(fact, _)| fact));
+            }
+        }
+        Ok(dropped)
+    }
+}
+
+/// The outbox ids of all facts of a conversation.
+async fn conversation_facts(
+    transaction: &mut Tx<'_>,
+    conversation_id: Uuid,
+) -> Result<Vec<i64>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT id FROM chatgpt_archive.outbox_events
+         WHERE aggregate_id = $1 AND event_type = ANY($2)",
+    )
+    .bind(conversation_id)
+    .bind(CONVERSATION_TYPES.as_slice())
+    .fetch_all(&mut **transaction)
+    .await
 }
 
 /// The deletion whose survivors are announced again.
@@ -87,6 +165,26 @@ pub(crate) async fn find_survivors(
     })
 }
 
+/// The planned `retain_evidenced` records of one category.
+async fn retained(
+    transaction: &mut Tx<'_>,
+    request_id: Uuid,
+    category: &str,
+) -> Result<Vec<Uuid>, ProjectionError> {
+    let ids: Vec<String> = sqlx::query_scalar(
+        "SELECT opaque_id FROM chatgpt_archive.privacy_deletion_items
+         WHERE request_id = $1 AND category = $2 AND action = 'retain_evidenced'
+         ORDER BY opaque_id",
+    )
+    .bind(request_id)
+    .bind(category)
+    .fetch_all(&mut **transaction)
+    .await?;
+    ids.iter()
+        .map(|id| Uuid::parse_str(id).map_err(|_| ProjectionError::Unrepresentable))
+        .collect()
+}
+
 /// The planned `retain_evidenced` records of one category whose latest fact names one of
 /// `archives`.
 async fn retained_under_deleted(
@@ -96,29 +194,15 @@ async fn retained_under_deleted(
     event_types: &[&str; 2],
     archives: &[Uuid],
 ) -> Result<Vec<Uuid>, ProjectionError> {
-    let retained: Vec<String> = sqlx::query_scalar(
-        "SELECT opaque_id FROM chatgpt_archive.privacy_deletion_items
-         WHERE request_id = $1 AND category = $2 AND action = 'retain_evidenced'
-         ORDER BY opaque_id",
-    )
-    .bind(request_id)
-    .bind(category)
-    .fetch_all(&mut **transaction)
-    .await?;
-    let types: Vec<String> = event_types
-        .iter()
-        .map(|value| (*value).to_owned())
-        .collect();
     let mut survivors = Vec::new();
-    for opaque_id in retained {
-        let id = Uuid::parse_str(&opaque_id).map_err(|_| ProjectionError::Unrepresentable)?;
+    for id in retained(transaction, request_id, category).await? {
         let latest: Option<Option<String>> = sqlx::query_scalar(
             "SELECT payload #>> '{payload,import_provenance,ai_archive_id}'
              FROM chatgpt_archive.outbox_events
              WHERE aggregate_id = $1 AND event_type = ANY($2) ORDER BY id DESC LIMIT 1",
         )
         .bind(id)
-        .bind(&types)
+        .bind(event_types.as_slice())
         .fetch_optional(&mut **transaction)
         .await?;
         let names_deleted = latest
@@ -289,16 +373,11 @@ pub(crate) async fn reannounce(
         enqueue(transaction, deletion, &import, event, &mut ordinal).await?;
     }
     for row in messages::conversation_rows_of(transaction, &survivors.conversations).await? {
-        let id = row.id;
-        let Some(export_id) = earliest_retained(transaction, "conversation", id).await? else {
+        let Some((import, provenance, conversation)) =
+            restored_conversation(transaction, deletion, row).await?
+        else {
             continue;
         };
-        let Some(import) = RetainedImport::load(transaction, export_id, deletion).await? else {
-            continue;
-        };
-        let stamp = row.parser_name.clone().zip(row.parser_version.clone());
-        let base = import.base(stamp.as_ref().map(|(n, v)| (n.as_str(), v.as_str())))?;
-        let (provenance, conversation) = conversation_fact(transaction, row, &base).await?;
         let event = NormalizedArchiveEvent::conversation_updated(&AiConversationUpdated {
             import_provenance: provenance,
             conversation,
@@ -307,6 +386,25 @@ pub(crate) async fn reannounce(
         enqueue(transaction, deletion, &import, event, &mut ordinal).await?;
     }
     Ok(())
+}
+
+/// A retained conversation as its row now stands, with the retained import that it is announced
+/// under. `None` when no retained archive that holds it was ever announced.
+async fn restored_conversation(
+    transaction: &mut Tx<'_>,
+    deletion: &Deletion,
+    row: messages::ConversationRow,
+) -> Result<Option<(RetainedImport, AiArchiveProvenance, AiConversation)>, ProjectionError> {
+    let Some(export_id) = earliest_retained(transaction, "conversation", row.id).await? else {
+        return Ok(None);
+    };
+    let Some(import) = RetainedImport::load(transaction, export_id, deletion).await? else {
+        return Ok(None);
+    };
+    let stamp = row.parser_name.clone().zip(row.parser_version.clone());
+    let base = import.base(stamp.as_ref().map(|(n, v)| (n.as_str(), v.as_str())))?;
+    let (provenance, conversation) = conversation_fact(transaction, row, &base).await?;
+    Ok(Some((import, provenance, conversation)))
 }
 
 /// Queues one repair fact, a millisecond after the tombstone plus `ordinal` microseconds so the

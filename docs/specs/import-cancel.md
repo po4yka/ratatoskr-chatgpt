@@ -22,8 +22,8 @@ A cancelled import leaves the raw archive and nothing else. An import is one tra
 - The import of the synthetic format looks for a cancel only before it commits.
 - A record that has started is finished first, so the size of a conversation sets the delay.
 - While the raw archive is checked and inspected the import counts as waiting.
-- When the process ends between the rollback and the erasure, the stored bytes stay without a row that names them.
-- The same archive can be sent again. The new operation gets a new run, because a cancelled run has no way out.
+- When the process ends between the rollback and the erasure, [the daily pass](blob-storage.md#blobs-that-no-row-names) erases the stored bytes later.
+- The same archive can be [sent again](import-state.md#an-archive-that-is-sent-again). An operation that waits for that new import can be cancelled like any other.
 
 ## The request
 

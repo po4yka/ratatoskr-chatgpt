@@ -41,7 +41,7 @@ pub(crate) fn export(conversations: &[(&str, &str)]) -> Vec<u8> {
 pub(crate) struct Fixture {
     pub(crate) database: DisposableDatabase,
     pub(crate) blobs: BlobStore,
-    _root: tempfile::TempDir,
+    pub(crate) root: tempfile::TempDir,
 }
 
 impl Fixture {
@@ -50,7 +50,7 @@ impl Fixture {
         Self {
             database: DisposableDatabase::create().await,
             blobs: BlobStore::new(root.path()).expect("blob store"),
-            _root: root,
+            root,
         }
     }
 

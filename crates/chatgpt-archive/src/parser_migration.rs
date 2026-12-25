@@ -197,19 +197,11 @@ impl ParserMigrationEngine {
         .await?;
         let rows: Vec<(Uuid, String)> = sqlx::query_as(
             "SELECT e.ai_archive_id,
-                    COALESCE((SELECT versions.parser_name || '@' || versions.parser_version
-                              FROM (
-                                SELECT r.parser_name, r.parser_version, r.started_at AS observed_at
-                                FROM chatgpt_archive.import_runs r
-                                WHERE r.export_id = e.id AND r.parser_name IS NOT NULL
-                                      AND r.parser_version IS NOT NULL
-                                UNION ALL
-                                SELECT p.parser_name, p.parser_version,
-                                       COALESCE(p.completed_at, p.started_at) AS observed_at
-                                FROM chatgpt_archive.reparse_runs p
-                                WHERE p.export_id = e.id AND p.status IN ('applied', 'unchanged')
-                              ) versions
-                              ORDER BY versions.observed_at DESC LIMIT 1), '')
+                    COALESCE((SELECT r.parser_name || '@' || r.parser_version
+                              FROM chatgpt_archive.import_runs r
+                              WHERE r.export_id = e.id AND r.state IN ('completed', 'partial')
+                                AND r.parser_name IS NOT NULL AND r.parser_version IS NOT NULL
+                              ORDER BY r.started_at DESC, r.id DESC LIMIT 1), '')
              FROM chatgpt_archive.exports e
              WHERE e.account_id = $1 ORDER BY e.ai_archive_id",
         )

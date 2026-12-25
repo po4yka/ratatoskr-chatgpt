@@ -9,6 +9,7 @@
 //! no commit point does a surviving row reference a missing blob and every blob not
 //! yet erased is listed in a durable item.
 
+use crate::blob_protocol::referenced_among;
 use ratatoskr_ai_archive_contracts::AiArchiveTombstone;
 use ratatoskr_identifiers::{BlobRef, CorrelationId, TenantRef, WireTimestamp};
 use sqlx::{Postgres, Transaction};
@@ -16,7 +17,6 @@ use uuid::Uuid;
 
 use super::erasure::{PublishedFacts, drop_published_fact_rows, enqueue_erasure_commands};
 use super::execution::DurableRequest;
-use super::restore::restore_retained_versions;
 use super::service::{
     FinalizationFault, PrivacyDeletionError, PrivacyDeletionService, lock_tenant,
 };
@@ -25,6 +25,9 @@ use crate::contract_projection::{
     Deletion, Survivors, find_survivors as find_survivors_in, reannounce,
 };
 use crate::pg_instant::database_now;
+use crate::record_restore::{
+    conversations_with_history_of, restore_file_names, restore_retained_versions,
+};
 use crate::{NormalizedArchiveEvent, OutboxPlacement};
 
 type Tx<'a> = Transaction<'a, Postgres>;
@@ -63,14 +66,29 @@ pub(super) async fn remove_rows(
     }
     // Before the rows go: a survivor's latest fact is an outbox row that the removal takes with
     // the deleted export (XR-021 CONTRACTS.md R3-06).
-    let survivors = find_survivors(&mut transaction, request_id).await?;
+    let mut survivors = find_survivors(&mut transaction, request_id).await?;
     // The ledger is read before the rows go: a tenant-scope deletion removes the account, and the
     // ledger rows of an account go with it (XR-021 CONTRACTS.md R5-06).
     let announcements = read_announcements(&mut transaction, durable.tenant_id, request_id).await?;
-    let dropped_facts = delete_scoped_rows(&mut transaction, request_id, durable.tenant_id).await?;
+    let exports = item_ids(&mut transaction, request_id, "export", "remove").await?;
+    let with_history = conversations_with_history_of(&mut transaction, &exports).await?;
+    let files = files_of(&mut transaction, &exports).await?;
+    let mut dropped_facts =
+        delete_scoped_rows(&mut transaction, request_id, durable.tenant_id).await?;
     // A survivor must hold only what a retained export holds, before it is announced again.
-    restore_retained_versions(&mut transaction, durable.tenant_id).await?;
+    let rebuilt =
+        restore_retained_versions(&mut transaction, durable.tenant_id, &with_history).await?;
+    restore_file_names(&mut transaction, durable.tenant_id, &files).await?;
     let removed_at = database_now(&mut transaction).await?;
+    let deletion = Deletion {
+        request_id,
+        account_id: durable.tenant_id,
+        tombstoned_at: removed_at,
+    };
+    let outdated = survivors
+        .add_outdated(&mut transaction, &deletion, &rebuilt)
+        .await?;
+    dropped_facts.merge(drop_published_fact_rows(&mut transaction, &outdated, &[]).await?);
     insert_tombstones(
         &mut transaction,
         durable,
@@ -89,16 +107,7 @@ pub(super) async fn remove_rows(
     )
     .await?;
     if !survivors.is_empty() {
-        reannounce(
-            &mut transaction,
-            &Deletion {
-                request_id,
-                account_id: durable.tenant_id,
-                tombstoned_at: removed_at,
-            },
-            &survivors,
-        )
-        .await?;
+        reannounce(&mut transaction, &deletion, &survivors).await?;
     }
     if fault == FinalizationFault::AfterTombstones {
         transaction.rollback().await?;
@@ -119,6 +128,17 @@ pub(super) async fn remove_rows(
         return Err(PrivacyDeletionError::InjectedFinalization);
     }
     Ok(())
+}
+
+/// The files that `exports` name or hold.
+async fn files_of(transaction: &mut Tx<'_>, exports: &[Uuid]) -> Result<Vec<Uuid>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT DISTINCT entity_id FROM chatgpt_archive.export_entity_observations
+         WHERE entity_kind = 'asset' AND export_id = ANY($1)",
+    )
+    .bind(exports)
+    .fetch_all(&mut **transaction)
+    .await
 }
 
 /// Deletes every selected row, dependents first, in foreign-key-safe order, and returns the
@@ -355,8 +375,17 @@ async fn recompute_blob_sharing(
     .bind(request_id)
     .fetch_all(&mut **transaction)
     .await?;
+    let mut references = Vec::with_capacity(items.len());
     for (ordinal, blob_ref) in items {
-        let (action, state) = if blob_is_referenced(transaction, &blob_ref).await? {
+        references.push((ordinal, serde_json::from_value::<BlobRef>(blob_ref)?));
+    }
+    let digests: Vec<&str> = references
+        .iter()
+        .map(|(_, blob)| blob.digest.hex.as_str())
+        .collect();
+    let named = referenced_among(transaction, &digests).await?;
+    for (ordinal, blob) in &references {
+        let (action, state) = if named.contains(blob.digest.hex.as_str()) {
             ("retain_shared", "retained")
         } else {
             ("erase", "planned")
@@ -373,30 +402,6 @@ async fn recompute_blob_sharing(
         .await?;
     }
     Ok(())
-}
-
-/// Whether any row that still exists references the bytes of this blob.
-///
-/// The digest names the bytes. Two references to one digest can differ in the media type, for
-/// example when a file of one export is the raw archive of another.
-pub(crate) async fn blob_is_referenced(
-    transaction: &mut Tx<'_>,
-    blob_ref: &serde_json::Value,
-) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT EXISTS(
-           SELECT 1 FROM chatgpt_archive.exports WHERE blob_ref -> 'digest' = $1::jsonb -> 'digest'
-           UNION ALL
-           SELECT 1 FROM chatgpt_archive.extracted_artifacts WHERE blob_ref -> 'digest' = $1::jsonb -> 'digest'
-           UNION ALL
-           SELECT 1 FROM chatgpt_archive.assets WHERE blob_ref -> 'digest' = $1::jsonb -> 'digest'
-           UNION ALL
-           SELECT 1 FROM chatgpt_archive.content_parts WHERE blob_ref -> 'digest' = $1::jsonb -> 'digest'
-         )",
-    )
-    .bind(blob_ref)
-    .fetch_one(&mut **transaction)
-    .await
 }
 
 /// A tombstone subject of the request and the owners the ledger holds for it.

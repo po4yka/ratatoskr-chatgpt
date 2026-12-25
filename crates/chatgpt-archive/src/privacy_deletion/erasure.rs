@@ -28,6 +28,14 @@ pub(super) struct PublishedFacts {
     by_owner: BTreeMap<String, BTreeSet<i64>>,
 }
 
+impl PublishedFacts {
+    pub(super) fn merge(&mut self, other: Self) {
+        for (owner, sequences) in other.by_owner {
+            self.by_owner.entry(owner).or_default().extend(sequences);
+        }
+    }
+}
+
 /// Deletes the outbox rows named by `outbox_ids` and every row bound to one of `exports`, and
 /// returns the stream sequences of the published, content-bearing facts among them.
 ///

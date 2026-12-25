@@ -42,6 +42,7 @@ pub mod admin;
 
 mod blob_protocol;
 pub mod blob_store;
+pub mod blob_sweep;
 
 pub use blob_store::{BlobStore, BlobStoreError};
 
@@ -59,6 +60,7 @@ pub use persistence::{Database, PersistenceError};
 mod announced_subjects;
 mod chatgpt_export;
 mod contract_projection;
+mod conversation_messages;
 pub mod deletion_ack;
 mod entity_versions;
 pub mod event_bus;
@@ -75,6 +77,7 @@ pub mod portable_export;
 pub mod privacy_deletion;
 pub mod receipt;
 pub mod reconciliation;
+mod record_restore;
 pub mod reparse;
 mod stream_erasure;
 pub use contract_projection::ProjectionError;
