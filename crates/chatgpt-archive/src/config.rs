@@ -493,10 +493,17 @@ fn apply_entry(config: &mut Config, key: &str, value: &str, violations: &mut Vec
                             .push(refused("every mapping needs a non-empty account reference"));
                         continue;
                     }
-                    config
-                        .receipt
-                        .platform_accounts
-                        .push((user_id, account.to_owned()));
+                    let accounts = &mut config.receipt.platform_accounts;
+                    if accounts
+                        .iter()
+                        .any(|(user, reference)| *user == user_id || reference == account)
+                    {
+                        violations.push(refused(
+                            "must map each Platform user and each account reference at most once",
+                        ));
+                        continue;
+                    }
+                    accounts.push((user_id, account.to_owned()));
                 }
             }
         }
