@@ -15,13 +15,21 @@
     reason = "the shared private-broker helper offers more than this test uses"
 )]
 mod broker;
+#[path = "common/database.rs"]
+mod database;
+#[path = "common/service.rs"]
+#[allow(
+    dead_code,
+    reason = "the shared service helper offers more than this test uses"
+)]
+mod service;
 
 use std::io::{Read as _, Write as _};
-use std::process::{Child, Command, Stdio};
 use std::time::{Duration, Instant};
 
 use async_nats::jetstream;
 use broker::PrivateBroker;
+use database::DisposableDatabase;
 use ratatoskr_chatgpt_archive::deletion_ack::consumer::{DURABLE, EVENTS_STREAM, FILTER_SUBJECT};
 use ratatoskr_chatgpt_archive::{Database, NormalizedArchiveEvent, OutboxPlacement};
 use ratatoskr_event_envelope::{
@@ -29,17 +37,9 @@ use ratatoskr_event_envelope::{
 };
 use ratatoskr_identifiers::{EventId, Extensions, WireTimestamp};
 use ratatoskr_operation_contracts::KnowledgeDeletionAcknowledged;
+use service::ServiceProcess;
 
 const OWNER: &str = "user:018f0000-0000-7000-8000-000000000005";
-
-struct Service(Child);
-
-impl Drop for Service {
-    fn drop(&mut self) {
-        let _ = self.0.kill();
-        let _ = self.0.wait();
-    }
-}
 
 fn get(port: u16, target: &str) -> Option<(u16, String)> {
     let mut stream = std::net::TcpStream::connect(("127.0.0.1", port)).ok()?;
@@ -74,17 +74,6 @@ fn gauge(port: u16, name: &str) -> Option<f64> {
         .find_map(|line| line.strip_prefix(name)?.trim().parse::<f64>().ok())
 }
 
-#[allow(
-    clippy::disallowed_methods,
-    reason = "the harness reads the PostgreSQL URL the runner exports"
-)]
-fn administrative_url() -> String {
-    std::env::var("CHATGPT_TEST_DATABASE_URL")
-        .ok()
-        .filter(|url| !url.trim().is_empty())
-        .expect("CHATGPT_TEST_DATABASE_URL must name a PostgreSQL for this test")
-}
-
 /// What Edge provisions before the service starts, except the durable.
 async fn edge_stream(broker: &PrivateBroker) -> (jetstream::Context, jetstream::stream::Stream) {
     let administrator =
@@ -104,47 +93,23 @@ async fn edge_stream(broker: &PrivateBroker) -> (jetstream::Context, jetstream::
     (context, stream)
 }
 
-/// A disposable database of its own, so the gauges count only this test's tombstones.
-async fn disposable_database() -> (sqlx::PgPool, String, String) {
-    let admin_url = administrative_url();
-    let admin = sqlx::PgPool::connect(&admin_url).await.expect("admin pool");
-    let name = format!("xr021_svc_{}", uuid::Uuid::now_v7().simple());
-    // DDL cannot bind an identifier. `name` is a fixed prefix and a generated UUIDv7 in
-    // simple form, so it holds only `[a-z0-9_]`.
-    sqlx::query(sqlx::AssertSqlSafe(format!("CREATE DATABASE {name}")))
-        .execute(&admin)
-        .await
-        .expect("a disposable database");
-    let (server, _) = admin_url.rsplit_once('/').expect("a database URL");
-    (admin, name.clone(), format!("{server}/{name}"))
-}
-
 fn start_service(
     broker: &PrivateBroker,
     database_url: &str,
     storage: &std::path::Path,
-) -> (Service, u16) {
-    let admin_port = {
-        let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).expect("a free port");
-        listener.local_addr().expect("an address").port()
-    };
-    let child = Command::new(env!("CARGO_BIN_EXE_ratatoskr-chatgpt-archive"))
-        .env(
-            "RATATOSKR__ADMIN__LISTEN_ADDRESS",
-            format!("127.0.0.1:{admin_port}"),
-        )
-        .env("RATATOSKR__STORAGE__DATABASE_URL", database_url)
-        .env("RATATOSKR__STORAGE__BLOB_ROOT", storage.join("blobs"))
-        .env("RATATOSKR__RECEIPT__EVENT_BUS_URL", broker.url())
-        .env(
-            "RATATOSKR__RECEIPT__EVENT_BUS_NKEY_SEED_PATH",
-            broker.service_seed_path(),
-        )
-        .stdout(Stdio::null())
-        .stderr(Stdio::inherit())
-        .spawn()
-        .expect("the service starts");
-    (Service(child), admin_port)
+) -> ServiceProcess {
+    ServiceProcess::start(
+        &storage.join("blobs"),
+        &[
+            ("RATATOSKR__STORAGE__DATABASE_URL", database_url.to_owned()),
+            ("RATATOSKR__RECEIPT__EVENT_BUS_URL", broker.url()),
+            (
+                "RATATOSKR__RECEIPT__EVENT_BUS_NKEY_SEED_PATH",
+                broker.service_seed_path().display().to_string(),
+            ),
+        ],
+    )
+    .expect("the service starts")
 }
 
 fn tombstone() -> NormalizedArchiveEvent {
@@ -205,9 +170,10 @@ fn applied_acknowledgement(event: &NormalizedArchiveEvent) -> EventEnvelope {
 async fn the_service_waits_for_the_durable_consumes_acknowledgements_and_stays_ready_unanswered() {
     let broker = PrivateBroker::with_service_stanza();
     let (context, stream) = edge_stream(&broker).await;
-    let (admin, name, database_url) = disposable_database().await;
+    let database = DisposableDatabase::create().await;
     let storage = tempfile::tempdir().expect("storage");
-    let (service, admin_port) = start_service(&broker, &database_url, storage.path());
+    let service = start_service(&broker, &database.url, storage.path());
+    let admin_port = service.admin_port;
 
     eventually("the operator listener", || {
         get(admin_port, "/health/live").is_some()
@@ -236,7 +202,7 @@ async fn the_service_waits_for_the_durable_consumes_acknowledgements_and_stays_r
     .await;
 
     // A tombstone enters the outbox; the pump publishes it and nothing ever answers.
-    let pool = sqlx::PgPool::connect(&database_url)
+    let pool = sqlx::PgPool::connect(&database.url)
         .await
         .expect("service pool");
     let event = tombstone();
@@ -285,11 +251,5 @@ async fn the_service_waits_for_the_durable_consumes_acknowledgements_and_stays_r
 
     drop(service);
     pool.close().await;
-    // `name` is the generated name of the CREATE DATABASE above.
-    sqlx::query(sqlx::AssertSqlSafe(format!(
-        "DROP DATABASE IF EXISTS {name} WITH (FORCE)"
-    )))
-    .execute(&admin)
-    .await
-    .expect("the disposable database is dropped");
+    database.remove().await;
 }
