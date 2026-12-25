@@ -4,78 +4,19 @@
 //! asserts the observable startup contract end to end.
 
 // Test bodies fail through `panic!` by design; assertions are the contract.
-#![allow(clippy::panic, reason = "test failures report through panics")]
+#![allow(
+    clippy::expect_used,
+    clippy::panic,
+    reason = "test failures report through panics"
+)]
 
-use std::io::{BufRead as _, BufReader};
-use std::process::{Child, Command, Stdio};
-use std::time::{Duration, Instant};
+#[path = "common/database.rs"]
+mod database;
+#[path = "common/service.rs"]
+mod service;
 
-/// A free loopback port for this run: bind, read, release.
-fn free_loopback_port() -> std::io::Result<u16> {
-    let listener = std::net::TcpListener::bind(("127.0.0.1", 0))?;
-    Ok(listener.local_addr()?.port())
-}
-
-struct ServiceProcess {
-    child: Child,
-    stdout_lines: std::sync::mpsc::Receiver<String>,
-}
-
-impl Drop for ServiceProcess {
-    fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
-    }
-}
-
-fn spawn_service(
-    admin_port: u16,
-    blob_root: &std::path::Path,
-) -> Result<ServiceProcess, Box<dyn std::error::Error>> {
-    let mut child = Command::new(env!("CARGO_BIN_EXE_ratatoskr-chatgpt-archive"))
-        .env(
-            "RATATOSKR__ADMIN__LISTEN_ADDRESS",
-            format!("127.0.0.1:{admin_port}"),
-        )
-        .env("RATATOSKR__STORAGE__BLOB_ROOT", blob_root)
-        .stdout(Stdio::piped())
-        .stderr(Stdio::inherit())
-        .spawn()?;
-    let Some(stdout) = child.stdout.take() else {
-        return Err("stdout was not piped".into());
-    };
-    let (sender, receiver) = std::sync::mpsc::channel();
-    std::thread::spawn(move || {
-        for line in BufReader::new(stdout).lines() {
-            let Ok(line) = line else { break };
-            if sender.send(line).is_err() {
-                break;
-            }
-        }
-    });
-    Ok(ServiceProcess {
-        child,
-        stdout_lines: receiver,
-    })
-}
-
-async fn wait_for_live(admin_port: u16) -> Result<reqwestless::Status, String> {
-    let deadline = Instant::now() + Duration::from_secs(20);
-    loop {
-        if Instant::now() > deadline {
-            return Err("the service never answered /health/live within 20s".to_owned());
-        }
-        match tokio::time::timeout(
-            Duration::from_millis(500),
-            tokio::net::TcpStream::connect(("127.0.0.1", admin_port)),
-        )
-        .await
-        {
-            Ok(Ok(_)) => return reqwestless::probe_live(admin_port).await,
-            _ => tokio::time::sleep(Duration::from_millis(100)).await,
-        }
-    }
-}
+use database::DisposableDatabase;
+use service::ServiceProcess;
 
 /// Minimal HTTP probing without a client dependency: hand-rolled requests.
 mod reqwestless {
@@ -181,20 +122,15 @@ mod reqwestless {
 /// and stdout carries structured JSON lines with a level field.
 #[tokio::test(flavor = "multi_thread")]
 async fn boot_serves_health_and_logs_structured_lines() -> Result<(), Box<dyn std::error::Error>> {
-    let admin_port = free_loopback_port()?;
     let blob_root = tempfile::tempdir()?;
-    let service = spawn_service(admin_port, blob_root.path())?;
+    let mut service = ServiceProcess::start(blob_root.path(), &[])?;
 
-    let live = wait_for_live(admin_port)
-        .await
-        .map_err(|error| -> Box<dyn std::error::Error> { error.into() })?;
+    let live = reqwestless::probe_live(service.admin_port).await?;
     assert_eq!(live.code, 200, "liveness must be 200");
     let json = serde_json::from_str::<serde_json::Value>(&live.body)?;
     assert_eq!(json.get("state").and_then(|s| s.as_str()), Some("live"));
 
-    let ready = reqwestless::probe_ready(admin_port)
-        .await
-        .map_err(|error| -> Box<dyn std::error::Error> { error.into() })?;
+    let ready = reqwestless::probe_ready(service.admin_port).await?;
     assert_eq!(ready.code, 200, "no database configured means ready");
     let json =
         serde_json::from_str::<serde_json::Value>(&ready.body).expect("ready body must be JSON");
@@ -202,8 +138,8 @@ async fn boot_serves_health_and_logs_structured_lines() -> Result<(), Box<dyn st
 
     // Structured output: every stdout line so far parses as JSON with a level.
     let mut seen_startup_line = false;
-    while let Ok(line) = service.stdout_lines.try_recv() {
-        let record = serde_json::from_str::<serde_json::Value>(&line).unwrap_or_else(|error| {
+    for line in service.output() {
+        let record = serde_json::from_str::<serde_json::Value>(line).unwrap_or_else(|error| {
             panic!("every stdout line must be JSON, got {line:?}: {error}")
         });
         assert!(
@@ -238,53 +174,29 @@ const BODY: &[u8] = b"PK\x03\x04 ratatoskr synthetic export fixture";
 #[tokio::test(flavor = "multi_thread")]
 async fn receipt_route_serves_end_to_end_when_configured() -> Result<(), Box<dyn std::error::Error>>
 {
-    #[allow(
-        clippy::disallowed_methods,
-        reason = "the boot harness reads the database URL the runner exports"
-    )]
-    let database_url = std::env::var("CHATGPT_TEST_DATABASE_URL").ok();
-    let Some(database_url) = database_url.filter(|url| !url.trim().is_empty()) else {
+    if database::server_url().is_none() {
         eprintln!("skipping: CHATGPT_TEST_DATABASE_URL is not set");
         return Ok(());
-    };
+    }
+    let database = DisposableDatabase::create().await;
 
-    let admin_port = free_loopback_port()?;
-    let receipt_port = free_loopback_port()?;
     let blob_root = tempfile::tempdir()?;
     let staging_root = tempfile::tempdir()?;
-    let tenant_tokens = format!("e2e-token=acc-e2e-{admin_port}");
-    let mut command = Command::new(env!("CARGO_BIN_EXE_ratatoskr-chatgpt-archive"));
-    let service = {
-        let child = command
-            .env(
-                "RATATOSKR__ADMIN__LISTEN_ADDRESS",
-                format!("127.0.0.1:{admin_port}"),
-            )
-            .env(
-                "RATATOSKR__RECEIPT__LISTEN_ADDRESS",
-                format!("127.0.0.1:{receipt_port}"),
-            )
-            .env("RATATOSKR__STORAGE__BLOB_ROOT", blob_root.path())
-            .env(
+    let service = ServiceProcess::start(
+        blob_root.path(),
+        &[
+            (
                 "RATATOSKR__STORAGE__RECEIPT_STAGING_ROOT",
-                staging_root.path(),
-            )
-            .env("RATATOSKR__RECEIPT__TENANT_TOKENS", tenant_tokens)
-            .env("RATATOSKR__STORAGE__DATABASE_URL", database_url)
-            .stdout(Stdio::null())
-            .stderr(Stdio::inherit())
-            .spawn()?;
-        ServiceProcess {
-            child,
-            stdout_lines: std::sync::mpsc::channel().1,
-        }
-    };
-    wait_for_live(admin_port)
-        .await
-        .map_err(|error| -> Box<dyn std::error::Error> { error.into() })?;
-    wait_for_port(receipt_port)
-        .await
-        .map_err(|error| -> Box<dyn std::error::Error> { error.into() })?;
+                staging_root.path().display().to_string(),
+            ),
+            (
+                "RATATOSKR__RECEIPT__TENANT_TOKENS",
+                "e2e-token=acc-e2e".to_owned(),
+            ),
+            ("RATATOSKR__STORAGE__DATABASE_URL", database.url.clone()),
+        ],
+    )?;
+    let receipt_port = service.receipt_port.ok_or("no receipt listener")?;
 
     let first = reqwestless::post_export(receipt_port, "e2e-token", BODY).await?;
     assert_eq!(
@@ -303,53 +215,8 @@ async fn receipt_route_serves_end_to_end_when_configured() -> Result<(), Box<dyn
         Some("duplicate")
     );
     drop(service);
+    database.remove().await;
     Ok(())
-}
-
-/// The `PostgreSQL` the runner exports. A missing server is a failure to fix, not a skip: a skipped
-/// boot test proves nothing about the listeners.
-fn required_database_url() -> String {
-    #[allow(
-        clippy::disallowed_methods,
-        reason = "the boot harness reads the database URL the runner exports"
-    )]
-    let database_url = std::env::var("CHATGPT_TEST_DATABASE_URL").ok();
-    database_url
-        .filter(|url| !url.trim().is_empty())
-        .unwrap_or_else(|| panic!("CHATGPT_TEST_DATABASE_URL must name a PostgreSQL for this test"))
-}
-
-fn spawn_with_env(
-    environment: &[(&str, String)],
-) -> Result<ServiceProcess, Box<dyn std::error::Error>> {
-    let mut command = Command::new(env!("CARGO_BIN_EXE_ratatoskr-chatgpt-archive"));
-    for (key, value) in environment {
-        command.env(key, value);
-    }
-    let child = command
-        .stdout(Stdio::null())
-        .stderr(Stdio::inherit())
-        .spawn()?;
-    Ok(ServiceProcess {
-        child,
-        stdout_lines: std::sync::mpsc::channel().1,
-    })
-}
-
-async fn wait_for_port(port: u16) -> Result<(), String> {
-    let deadline = Instant::now() + Duration::from_secs(20);
-    loop {
-        if tokio::net::TcpStream::connect(("127.0.0.1", port))
-            .await
-            .is_ok()
-        {
-            return Ok(());
-        }
-        if Instant::now() > deadline {
-            return Err(format!("nothing listened on {port} within 20s"));
-        }
-        tokio::time::sleep(Duration::from_millis(100)).await;
-    }
 }
 
 fn status_of(
@@ -364,35 +231,21 @@ fn status_of(
 #[tokio::test(flavor = "multi_thread")]
 async fn receipt_and_operator_planes_are_separate_listeners()
 -> Result<(), Box<dyn std::error::Error>> {
-    let admin_port = free_loopback_port()?;
-    let receipt_port = free_loopback_port()?;
+    let database = DisposableDatabase::create().await;
     let blob_root = tempfile::tempdir()?;
     let staging_root = tempfile::tempdir()?;
-    let _service = spawn_with_env(&[
-        (
-            "RATATOSKR__ADMIN__LISTEN_ADDRESS",
-            format!("127.0.0.1:{admin_port}"),
-        ),
-        (
-            "RATATOSKR__RECEIPT__LISTEN_ADDRESS",
-            format!("127.0.0.1:{receipt_port}"),
-        ),
-        (
-            "RATATOSKR__STORAGE__BLOB_ROOT",
-            blob_root.path().display().to_string(),
-        ),
-        (
-            "RATATOSKR__STORAGE__RECEIPT_STAGING_ROOT",
-            staging_root.path().display().to_string(),
-        ),
-        ("RATATOSKR__STORAGE__DATABASE_URL", required_database_url()),
-    ])?;
-    wait_for_live(admin_port)
-        .await
-        .map_err(|error| -> Box<dyn std::error::Error> { error.into() })?;
-    wait_for_port(receipt_port)
-        .await
-        .map_err(|error| -> Box<dyn std::error::Error> { error.into() })?;
+    let service = ServiceProcess::start(
+        blob_root.path(),
+        &[
+            (
+                "RATATOSKR__STORAGE__RECEIPT_STAGING_ROOT",
+                staging_root.path().display().to_string(),
+            ),
+            ("RATATOSKR__STORAGE__DATABASE_URL", database.url.clone()),
+        ],
+    )?;
+    let admin_port = service.admin_port;
+    let receipt_port = service.receipt_port.ok_or("no receipt listener")?;
 
     let capabilities =
         status_of(reqwestless::exchange(receipt_port, "GET", "/v1/capabilities").await)?;
@@ -437,6 +290,8 @@ async fn receipt_and_operator_planes_are_separate_listeners()
         receipt_on_operator.code, 404,
         "the receipt route is never served on the operator listener"
     );
+    drop(service);
+    database.remove().await;
     Ok(())
 }
 
@@ -445,36 +300,50 @@ async fn receipt_and_operator_planes_are_separate_listeners()
 #[tokio::test(flavor = "multi_thread")]
 async fn no_receipt_listener_is_bound_without_a_database_and_a_staging_root()
 -> Result<(), Box<dyn std::error::Error>> {
-    let admin_port = free_loopback_port()?;
-    let receipt_port = free_loopback_port()?;
     let blob_root = tempfile::tempdir()?;
-    let _service = spawn_with_env(&[
-        (
-            "RATATOSKR__ADMIN__LISTEN_ADDRESS",
-            format!("127.0.0.1:{admin_port}"),
-        ),
-        (
+    // The test holds the configured address for its whole run. A service that tried to bind it
+    // would exit with a bind error and never listen.
+    let held = std::net::TcpListener::bind(("127.0.0.1", 0))?;
+    let service = ServiceProcess::start(
+        blob_root.path(),
+        &[(
             "RATATOSKR__RECEIPT__LISTEN_ADDRESS",
-            format!("127.0.0.1:{receipt_port}"),
-        ),
-        (
-            "RATATOSKR__STORAGE__BLOB_ROOT",
-            blob_root.path().display().to_string(),
-        ),
-    ])?;
-    wait_for_live(admin_port)
-        .await
-        .map_err(|error| -> Box<dyn std::error::Error> { error.into() })?;
-
-    assert!(
-        tokio::net::TcpStream::connect(("127.0.0.1", receipt_port))
-            .await
-            .is_err(),
+            held.local_addr()?.to_string(),
+        )],
+    )?;
+    let live = status_of(reqwestless::probe_live(service.admin_port).await)?;
+    assert_eq!(live.code, 200, "liveness must be 200");
+    assert_eq!(
+        service.receipt_port, None,
         "no receipt listener is bound when the receipt route is not mounted"
     );
     let capability_on_operator =
-        status_of(reqwestless::exchange(admin_port, "GET", "/v1/capabilities").await)?;
+        status_of(reqwestless::exchange(service.admin_port, "GET", "/v1/capabilities").await)?;
     assert_eq!(capability_on_operator.code, 404);
+    Ok(())
+}
+
+/// A service that cannot start ends the wait at once, with its exit status, although something else
+/// accepts connections on its address.
+#[test]
+fn a_service_that_exits_before_it_listens_is_reported() -> Result<(), Box<dyn std::error::Error>> {
+    let blob_root = tempfile::tempdir()?;
+    let held = std::net::TcpListener::bind(("127.0.0.1", 0))?;
+    let outcome = ServiceProcess::start(
+        blob_root.path(),
+        &[(
+            "RATATOSKR__ADMIN__LISTEN_ADDRESS",
+            held.local_addr()?.to_string(),
+        )],
+    );
+    let error = outcome
+        .err()
+        .ok_or("the address is taken, so the service cannot listen")?;
+    // Status 1 is the failed bind; an invalid configuration would exit with 78.
+    assert_eq!(
+        error,
+        "the service exited before it listened: exit status: 1"
+    );
     Ok(())
 }
 
