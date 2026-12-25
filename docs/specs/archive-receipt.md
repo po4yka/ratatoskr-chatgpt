@@ -5,7 +5,7 @@ How the service takes in a ChatGPT export: over HTTP, as a stream, with the raw 
 ## Listener
 
 - The receipt has its own loopback listener, `RATATOSKR__RECEIPT__LISTEN_ADDRESS` (default `127.0.0.1:8096`). It exists only while a database and a staging root are configured.
-- It serves only `POST /v1/ai-archives/receipt`, `POST /exports` and `GET /v1/capabilities`. The operator listener answers `404` for these, and the receipt listener answers `404` for `/metrics`, `/health/*` and `/version`.
+- It serves only `POST /v1/ai-archives/receipt`, `POST /exports`, `GET /v1/capabilities` and the [read routes](read-routes.md). The operator listener answers `404` for these, and the receipt listener answers `404` for `/metrics`, `/health/*` and `/version`.
 - `GET /v1/capabilities` needs no header and no claim. It answers `200`, `application/json`, `cache-control: no-store` and `{"service":"chatgpt","capabilities":["ai_archive.receipt"]}`.
 - Every non-2xx answer of these routes, also `405` for a wrong method, is an [error envelope](error-reporting.md).
 

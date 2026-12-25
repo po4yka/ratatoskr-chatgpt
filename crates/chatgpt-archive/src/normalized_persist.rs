@@ -75,8 +75,8 @@ pub(crate) async fn persist_conversation(
     // holds it (XR-021 CONTRACTS.md R3-06).
     let (id, held): (Uuid, Option<String>) = sqlx::query_as(
         "INSERT INTO chatgpt_archive.conversations
-         (id, account_id, external_id, first_seen_export, last_seen_export)
-         VALUES ($1, $2, $3, $4, $4)
+         (id, account_id, external_id, first_seen_export, last_seen_export, listed_at)
+         VALUES ($1, $2, $3, $4, $4, COALESCE(to_timestamp($5::double precision), now()))
          ON CONFLICT (account_id, external_id) DO UPDATE
          SET updated_at = now(),
              first_seen_export = COALESCE(chatgpt_archive.conversations.first_seen_export, $4),
@@ -87,6 +87,7 @@ pub(crate) async fn persist_conversation(
     .bind(scope.account_id)
     .bind(&parsed.external_id)
     .bind(scope.export_id)
+    .bind(storable_epoch(version.created_at_epoch_seconds))
     .fetch_one(&mut **transaction)
     .await?;
     observe(
@@ -384,6 +385,7 @@ pub(crate) async fn persist_header(
              provider_updated_at = to_timestamp($5::double precision),
              parser_name = $6,
              parser_version = $7,
+             current_external_message_id = $8,
              updated_at = now()
          WHERE id = $1",
     )
@@ -394,6 +396,12 @@ pub(crate) async fn persist_header(
     .bind(storable_epoch(conversation.updated_at_epoch_seconds))
     .bind(&parser.name)
     .bind(&parser.version)
+    .bind(
+        conversation
+            .provider_metadata
+            .get("current_node")
+            .and_then(Value::as_str),
+    )
     .execute(&mut **transaction)
     .await?;
     Ok(())

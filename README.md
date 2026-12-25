@@ -29,7 +29,7 @@ cargo run -p ratatoskr-chatgpt-archive-service
 curl http://127.0.0.1:9085/health/ready
 ```
 
-The service binds two loopback listeners. The operator listener (`RATATOSKR__ADMIN__LISTEN_ADDRESS`, default `127.0.0.1:9085`) serves `/health/live`, `/health/ready`, `/metrics` and `/version` only. The receipt listener (`RATATOSKR__RECEIPT__LISTEN_ADDRESS`, default `127.0.0.1:8096`, the port Edge probes and forwards to) serves `POST /v1/ai-archives/receipt`, `GET /v1/capabilities` and the tenant-token `POST /exports`, and exists only while a database and a staging root are configured. The two addresses must differ and both must be loopback.
+The service binds two loopback listeners. The operator listener (`RATATOSKR__ADMIN__LISTEN_ADDRESS`, default `127.0.0.1:9085`) serves `/health/live`, `/health/ready`, `/metrics` and `/version` only. The receipt listener (`RATATOSKR__RECEIPT__LISTEN_ADDRESS`, default `127.0.0.1:8096`, the port Edge probes and forwards to) serves `POST /v1/ai-archives/receipt`, `GET /v1/capabilities`, the tenant-token `POST /exports` and the read routes under `/v1/chatgpt`, with which Edge shows users their conversations, projects and imports ([spec](docs/specs/read-routes.md)). It exists only while a database and a staging root are configured. The two addresses must differ and both must be loopback.
 
 With staging root and tokens configured, upload an export to the receipt listener:
 

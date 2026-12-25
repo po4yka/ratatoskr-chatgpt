@@ -18,7 +18,7 @@ The names below stand after `RATATOSKR__`. A key without a default is optional u
 | `ADMIN__LISTEN_ADDRESS` | `127.0.0.1:9085` | loopback address with a port |
 | `RECEIPT__LISTEN_ADDRESS` | `127.0.0.1:8096` | loopback, and not the operator address |
 | `RECEIPT__TENANT_TOKENS` | none | secret; comma-separated `<token>=<external-ref>`; one violation per malformed entry |
-| `RECEIPT__PLATFORM_ACCOUNTS` | none | comma-separated `<platform user uuid>=<external-ref>` |
+| `RECEIPT__PLATFORM_ACCOUNTS` | none | comma-separated `<platform user uuid>=<external-ref>`; each user and each reference at most once, because two users of one account would read the archive of each other |
 | `RECEIPT__MAX_EVENT_BYTES` | 8000000 | 65536 to 8388608 |
 | `RECEIPT__EVENT_BUS_URL` | none | secret; `nats://` or `tls://`; required with Platform accounts |
 | `RECEIPT__EVENT_BUS_NKEY_SEED_PATH` | none | absolute path; required with a bus URL or Platform accounts |

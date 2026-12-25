@@ -30,6 +30,7 @@ use ratatoskr_chatgpt_archive::portable_export::{
     PortableArchiveExporter, PortableExportError, PortableExportFilter,
 };
 use ratatoskr_chatgpt_archive::privacy_deletion::{PrivacyDeletionError, PrivacyDeletionScope};
+use ratatoskr_chatgpt_archive::read_routes;
 use ratatoskr_chatgpt_archive::receipt::ArchiveEventOutbox;
 use ratatoskr_chatgpt_archive::receipt::ReceiptError;
 use ratatoskr_chatgpt_archive::receipt::auth::ConfigTenantAuthenticator;
@@ -610,7 +611,7 @@ pub async fn run(config: &Config) -> Result<(), ServiceError> {
     Ok(())
 }
 
-/// The receipt routes, after the receipts that an earlier process left unfinished are settled.
+/// The receipt routes and the read routes, after the receipts that an earlier process left unfinished are settled.
 async fn receipt_plane(
     config: &Config,
     database: &Database,
@@ -629,13 +630,10 @@ async fn receipt_plane(
         tracing::info!(runs = swept, "swept interrupted import runs");
     }
     let authenticator = Arc::new(ConfigTenantAuthenticator::from_config(&config.receipt));
-    Ok(receipt_router(Arc::new(
-        ReceiptApiState::new_with_platform_account_ids(
-            receiver,
-            authenticator,
-            &config.receipt.platform_accounts,
-        ),
-    )))
+    let accounts = &config.receipt.platform_accounts;
+    let receipt = ReceiptApiState::new_with_platform_account_ids(receiver, authenticator, accounts);
+    let reads = read_routes::router(database.pool().clone(), accounts);
+    Ok(receipt_router(Arc::new(receipt)).merge(reads))
 }
 
 fn importer(

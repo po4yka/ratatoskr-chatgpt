@@ -178,6 +178,38 @@ fn event_bus_url_requires_nkey_seed_path() {
     assert!(!format!("{error}").contains("127.0.0.1:4222"));
 }
 
+/// Two users of one account would read the archive of each other.
+#[test]
+fn a_user_and_an_account_are_mapped_at_most_once() {
+    const ONE: &str = "00000000-0000-7000-8000-000000000001";
+    const TWO: &str = "00000000-0000-7000-8000-000000000002";
+    let load = |mapping: String| {
+        Config::from_environment(entries(&[
+            ("RATATOSKR__STORAGE__BLOB_ROOT", "/tmp/blobs"),
+            ("RATATOSKR__RECEIPT__EVENT_BUS_URL", "nats://127.0.0.1:4222"),
+            (
+                "RATATOSKR__RECEIPT__EVENT_BUS_NKEY_SEED_PATH",
+                "/tmp/chatgpt.nkey",
+            ),
+            ("RATATOSKR__RECEIPT__PLATFORM_ACCOUNTS", &mapping),
+        ]))
+    };
+    assert!(load(format!("{ONE}=acc-one,{TWO}=acc-two")).is_ok());
+
+    for mapping in [
+        format!("{ONE}=acc-one,{TWO}=acc-one"),
+        format!("{ONE}=acc-one,{ONE}=acc-two"),
+    ] {
+        let error = load(mapping).expect_err("the mapping is not one to one");
+        assert_eq!(
+            error.to_string().matches("PLATFORM_ACCOUNTS").count(),
+            1,
+            "{error}"
+        );
+        assert!(!error.to_string().contains("acc-one"), "{error}");
+    }
+}
+
 #[test]
 fn platform_receipt_mapping_requires_report_bus_and_nkey() {
     let loaded = Config::from_environment(entries(&[

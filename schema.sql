@@ -51,6 +51,8 @@ CREATE TABLE IF NOT EXISTS chatgpt_archive.exports (
     import_started_at TIMESTAMPTZ,
     CONSTRAINT exports_digest_per_account_unique UNIQUE (account_id, sha256_hex)
 );
+CREATE INDEX IF NOT EXISTS exports_listing
+    ON chatgpt_archive.exports (account_id, received_at DESC);
 
 -- Durable state machine runs for one export. A run exists before its export
 -- row materializes (nullable link); digest evidence lands at `hashed`.
@@ -75,6 +77,7 @@ CREATE TABLE IF NOT EXISTS chatgpt_archive.import_runs (
     next_attempt_at TIMESTAMPTZ,
     finished_at     TIMESTAMPTZ
 );
+CREATE INDEX IF NOT EXISTS import_runs_export ON chatgpt_archive.import_runs (export_id);
 
 -- One Platform operation bound to one durable local import. Raw receipt
 -- creates this correlation, while only import completion creates its outbox
@@ -117,6 +120,8 @@ CREATE TABLE IF NOT EXISTS chatgpt_archive.projects (
     updated_at         TIMESTAMPTZ NOT NULL DEFAULT now(),
     UNIQUE (account_id, external_id)
 );
+CREATE INDEX IF NOT EXISTS projects_listing
+    ON chatgpt_archive.projects (account_id, created_at DESC, id DESC);
 
 -- Conversations are graphs, not lists: parent links live on messages.
 CREATE TABLE IF NOT EXISTS chatgpt_archive.conversations (
@@ -132,6 +137,11 @@ CREATE TABLE IF NOT EXISTS chatgpt_archive.conversations (
     -- created_at and updated_at below are the archive's clock.
     provider_created_at TIMESTAMPTZ,
     provider_updated_at TIMESTAMPTZ,
+    -- The place in the listing of the owner: the provider creation time at the first import, or the
+    -- time of that import. It never changes, so a walk through pages is stable.
+    listed_at          TIMESTAMPTZ NOT NULL DEFAULT now(),
+    -- The provider id of the last message of the branch that the provider showed.
+    current_external_message_id TEXT,
     -- The parser release that last wrote this conversation's messages.
     parser_name        TEXT,
     parser_version     TEXT,
@@ -143,6 +153,10 @@ CREATE TABLE IF NOT EXISTS chatgpt_archive.conversations (
     -- contain it (XR-021 CONTRACTS.md R3-06). Every export that holds it observes this row.
     UNIQUE (account_id, external_id)
 );
+CREATE INDEX IF NOT EXISTS conversations_listing
+    ON chatgpt_archive.conversations (account_id, listed_at DESC, id DESC);
+CREATE INDEX IF NOT EXISTS conversations_project_listing
+    ON chatgpt_archive.conversations (project_id, listed_at DESC, id DESC);
 
 CREATE TABLE IF NOT EXISTS chatgpt_archive.messages (
     id                 UUID PRIMARY KEY,
@@ -163,6 +177,8 @@ CREATE TABLE IF NOT EXISTS chatgpt_archive.messages (
     content_revision   INTEGER NOT NULL DEFAULT 0,
     UNIQUE (conversation_id, external_id)
 );
+CREATE INDEX IF NOT EXISTS messages_reading ON chatgpt_archive.messages
+    (conversation_id, (COALESCE(source_ordinal, 2147483647)), id);
 
 -- Edits and regenerated responses: one message may carry several content
 -- revisions across exports.

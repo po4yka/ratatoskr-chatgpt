@@ -4,6 +4,8 @@
 
 Registered-device/Platform upload completion, import/retry/cancel, portable export, privacy delete, reparse, optional Compliance cursor/pull commands, and operation context.
 
+The [read routes](specs/read-routes.md) under `/v1/chatgpt`, with which Edge shows a user their conversations, projects and imports.
+
 ## Outbound
 
 Export received/imported/partial/failed, project/conversation/asset upsert, snapshot completed, completeness, privacy-deletion, and Knowledge indexing events plus safe progress/results.
