@@ -52,15 +52,17 @@ Tests: `crates/chatgpt-archive/tests/privacy_deletion_resume.rs`, `crates/chatgp
 
 - The `platform_operation_imports` and `reparse_runs` rows of a deleted export go with it.
 - A retained project, conversation or asset whose first-seen or observed export is deleted then names the earliest retained export that observed it, or NULL. A deleted last-seen export is replaced by the latest retained one.
+- A retained asset loses its bytes when no retained export held them. An export that only names a file is no evidence for its bytes.
 - A test fails when a foreign key into a deleted table neither cascades nor is handled here.
 
 ## Blob lock
 
 - The eraser holds the lock of the digest while it checks the references again and erases the bytes.
 - Code that registers a blob takes the same lock before its first referencing row and checks that the blob is there. If it is gone, the code stores it again from the bytes it still holds. Without such bytes it fails with a retryable error and registers nothing.
+- A streamed import registers more blobs in one transaction than the lock table of PostgreSQL can hold. It shares one erasure gate instead of the digest locks, before it stores the first blob. The eraser takes the gate alone, after the tenant lock and before the digest lock, so an erasure waits for a running import.
 - So an import of identical bytes waits for the eraser and stores the blob again. When the import commits first, the eraser finds its reference and keeps the blob.
 
-Tests: `crates/chatgpt-archive/tests/privacy_deletion_closure.rs`, `crates/chatgpt-archive/tests/privacy_deletion_resume.rs`.
+Tests: `crates/chatgpt-archive/tests/privacy_deletion_closure.rs`, `crates/chatgpt-archive/tests/privacy_deletion_resume.rs`, `crates/chatgpt-archive/tests/chatgpt_export_import.rs`.
 
 ## Records that survive
 

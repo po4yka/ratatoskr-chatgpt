@@ -16,6 +16,7 @@ fn limits() -> ArchiveLimits {
         max_entry_bytes: 1024,
         max_decompressed_bytes: 4096,
         max_compression_ratio: 8,
+        max_record_bytes: 1_048_576,
     }
 }
 
@@ -82,6 +83,18 @@ async fn zip_slip_is_rejected_before_extraction() {
         inspect(zip(&[("/outside.json", b"{}")], false)).await,
         Err(ArchiveIntakeError::UnsafePath)
     ));
+}
+
+#[tokio::test]
+async fn a_colon_is_refused_only_as_a_drive_prefix() {
+    assert!(matches!(
+        inspect(zip(&[("C:/outside.json", b"{}")], false)).await,
+        Err(ArchiveIntakeError::UnsafePath)
+    ));
+    let inventory = inspect(zip(&[("file-1-notes 10:30.txt", b"text")], false))
+        .await
+        .expect("a person can put a colon in a file name");
+    assert_eq!(inventory.entries[0].path, "file-1-notes 10:30.txt");
 }
 
 #[tokio::test]

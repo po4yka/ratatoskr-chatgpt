@@ -58,6 +58,10 @@ CREATE TABLE IF NOT EXISTS chatgpt_archive.import_runs (
     sha256_hex      CHAR(64),
     byte_length     BIGINT CHECK (byte_length IS NULL OR byte_length >= 0),
     started_at      TIMESTAMPTZ NOT NULL DEFAULT now(),
+    -- Written before an attempt starts, so an archive that ends the process still goes behind
+    -- the others.
+    attempt_count   INTEGER NOT NULL DEFAULT 0 CHECK (attempt_count >= 0),
+    next_attempt_at TIMESTAMPTZ,
     finished_at     TIMESTAMPTZ
 );
 
@@ -156,15 +160,17 @@ CREATE TABLE IF NOT EXISTS chatgpt_archive.content_parts (
     message_id       UUID NOT NULL REFERENCES chatgpt_archive.messages (id),
     revision         INTEGER NOT NULL DEFAULT 0,
     ordinal          INTEGER NOT NULL,
-    part_kind        TEXT NOT NULL CHECK (part_kind IN ('text', 'markdown', 'image', 'file', 'code', 'citation', 'tool_call', 'tool_result', 'artifact', 'canvas', 'unknown')),
+    part_kind        TEXT NOT NULL CHECK (part_kind IN ('text', 'markdown', 'image', 'file', 'code', 'citation', 'tool_call', 'tool_result', 'thinking', 'context', 'artifact', 'canvas', 'unknown')),
     payload          JSONB NOT NULL,
     blob_ref         JSONB,
     UNIQUE (message_id, revision, ordinal)
 );
 
--- Uploaded and generated files whose bytes may or may not be archived.
+-- Uploaded and generated files whose bytes may or may not be archived: one row per provider file
+-- id for an account. The observation of an export names the digest of the bytes it held.
 CREATE TABLE IF NOT EXISTS chatgpt_archive.assets (
     id               UUID PRIMARY KEY,
+    account_id       UUID REFERENCES chatgpt_archive.accounts (id),
     external_id      TEXT NOT NULL,
     asset_kind       TEXT NOT NULL DEFAULT 'unknown' CHECK (asset_kind IN ('uploaded_file', 'generated_image', 'generated_file', 'canvas_document', 'unknown')),
     provider_name    TEXT,
@@ -173,7 +179,8 @@ CREATE TABLE IF NOT EXISTS chatgpt_archive.assets (
     sha256_hex       CHAR(64),
     blob_ref         JSONB,
     locally_backed_up BOOLEAN NOT NULL DEFAULT FALSE,
-    observed_in      UUID REFERENCES chatgpt_archive.exports (id)
+    observed_in      UUID REFERENCES chatgpt_archive.exports (id),
+    UNIQUE (account_id, external_id)
 );
 
 -- Revisions of any normalized entity across repeated snapshots.
@@ -208,7 +215,8 @@ CREATE TABLE IF NOT EXISTS chatgpt_archive.export_entity_observations (
     entity_id      UUID NOT NULL,
     observed_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
     -- The digest of the version of a project or conversation this export presented, which names
-    -- a row of `entity_versions`. Null for messages and assets.
+    -- a row of `entity_versions`. For an asset it is the SHA-256 of the bytes that the export
+    -- held, and null when it only named the file. Null for messages.
     content_digest TEXT,
     CONSTRAINT export_observation_identity_unique UNIQUE (export_id, entity_kind, entity_id)
 );

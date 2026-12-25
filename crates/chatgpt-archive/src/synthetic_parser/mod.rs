@@ -64,6 +64,12 @@ pub const SYNTHETIC_PARSER_VERSION: &str = "0.1.0";
 /// Stable first synthetic parser name.
 pub const SYNTHETIC_PARSER_NAME: &str = "synthetic-conversations";
 
+/// The file that only an archive of the synthetic schema has. Its content is not read.
+///
+/// The provider names the files of an export itself and puts an id before the name that a person
+/// gave a file, so no real export holds this name.
+pub const SYNTHETIC_MARKER: &str = "ratatoskr-synthetic-export.json";
+
 /// Conservative parser error with no source-content disclosure.
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum SyntheticParserError {
@@ -182,7 +188,11 @@ impl SyntheticConversationsParser {
                 version: SYNTHETIC_PARSER_VERSION.to_owned(),
             },
             modes: vec![AcquisitionMode::ConsumerExport],
-            required_signals: BTreeSet::from(["conversations.json".to_owned()]),
+            required_signals: BTreeSet::from([
+                "conversations.json".to_owned(),
+                SYNTHETIC_MARKER.to_owned(),
+            ]),
+            refused_signals: BTreeSet::new(),
         }
     }
 

@@ -291,6 +291,7 @@ fn engine_with_releases(
                     id: id.clone(),
                     modes: vec![AcquisitionMode::ConsumerExport],
                     required_signals: BTreeSet::from(["conversations.json".to_owned()]),
+                    refused_signals: BTreeSet::new(),
                 },
                 Arc::new(NewerRelease {
                     id,

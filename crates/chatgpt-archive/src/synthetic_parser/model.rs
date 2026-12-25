@@ -229,6 +229,10 @@ pub enum ContentPartKind {
     ToolCall,
     /// A tool output reference.
     ToolResult,
+    /// Reasoning of the model.
+    Thinking,
+    /// Standing instructions and profile text that the provider repeats in every conversation.
+    Context,
     /// An image reference without locally archived bytes.
     Image,
     /// A non-image file reference without locally archived bytes.

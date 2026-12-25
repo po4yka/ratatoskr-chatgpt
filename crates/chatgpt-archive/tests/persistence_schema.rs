@@ -54,6 +54,7 @@ async fn connected_database(
         max_archive_entry_bytes: 2_147_483_648,
         max_archive_decompressed_bytes: 34_359_738_368,
         max_archive_compression_ratio: 100,
+        max_record_bytes: 1_048_576,
     };
     Ok(ratatoskr_chatgpt_archive::persistence::Database::connect(&storage, &limits).await?)
 }

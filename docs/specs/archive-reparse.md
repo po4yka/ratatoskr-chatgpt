@@ -14,7 +14,7 @@ The JSON report goes to stdout. A wrong argument or configuration exits 2. A fai
 - The raw bytes verify against their reference and pass [inspection](safe-archive-intake.md) under the current limits.
 - The [registry](parser-registry.md) has that exact parser, it accepts the acquisition mode and the structure, and it is newer than the parser of the current rows.
 
-When a condition fails, no parser runs and no row, revision, blob or event changes. The operator sees only the failure, because no report row is stored for it. Today the service registers one parser version, so no archive has a newer target yet.
+When a condition fails, no parser runs and no row, revision, blob or event changes. The operator sees only the failure, because no report row is stored for it. Today each parser has one version, so no archive has a newer target yet. The [consumer export](chatgpt-consumer-export.md) has no reparse yet.
 
 ## Report
 

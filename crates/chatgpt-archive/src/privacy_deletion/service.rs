@@ -671,8 +671,8 @@ async fn entity_ids(
             "asset" => {
                 sqlx::query_scalar(
                     "SELECT DISTINCT a.id FROM chatgpt_archive.assets a
-                 JOIN chatgpt_archive.exports e ON e.id = a.observed_in
-                 WHERE e.account_id = $1 ORDER BY a.id",
+                 LEFT JOIN chatgpt_archive.exports e ON e.id = a.observed_in
+                 WHERE a.account_id = $1 OR e.account_id = $1 ORDER BY a.id",
                 )
                 .bind(tenant_id)
                 .fetch_all(&mut **transaction)

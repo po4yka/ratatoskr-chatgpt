@@ -48,6 +48,12 @@ fn synthetic_zip() -> Vec<u8> {
         .write_all(include_bytes!("fixtures/synthetic_conversations.json"))
         .expect("synthetic archive entry writes");
     writer
+        .start_file(
+            ratatoskr_chatgpt_archive::SYNTHETIC_MARKER,
+            zip::write::SimpleFileOptions::default(),
+        )
+        .expect("marker entry starts");
+    writer
         .finish()
         .expect("synthetic archive closes")
         .into_inner()
@@ -65,6 +71,12 @@ fn minimal_known_zip() -> Vec<u8> {
     writer
         .write_all(br#"[{"id":"conversation-minimal","mapping":{}}]"#)
         .expect("minimal archive entry writes");
+    writer
+        .start_file(
+            ratatoskr_chatgpt_archive::SYNTHETIC_MARKER,
+            zip::write::SimpleFileOptions::default(),
+        )
+        .expect("marker entry starts");
     writer
         .finish()
         .expect("minimal archive closes")
@@ -114,6 +126,7 @@ async fn connected(
         max_archive_entry_bytes: 2_147_483_648,
         max_archive_decompressed_bytes: 34_359_738_368,
         max_archive_compression_ratio: 100,
+        max_record_bytes: 1_048_576,
     };
     let database =
         ratatoskr_chatgpt_archive::persistence::Database::connect(&storage, &limits).await?;
@@ -276,6 +289,7 @@ async fn restart_worker_reports_actual_counts_for_original_and_duplicate_operati
             max_entry_bytes: 1_048_576,
             max_decompressed_bytes: 2_097_152,
             max_compression_ratio: 100,
+            max_record_bytes: 1_048_576,
         },
     );
     drive_until_operation_report(&worker, &pool, first_operation).await?;
@@ -368,6 +382,7 @@ async fn permanent_import_failure_is_terminal_and_reported_once()
             max_entry_bytes: 1_048_576,
             max_decompressed_bytes: 2_097_152,
             max_compression_ratio: 100,
+            max_record_bytes: 1_048_576,
         },
     );
     drive_until_operation_report(&worker, &pool, operation_id).await?;
@@ -451,6 +466,7 @@ async fn an_export_without_optional_sections_reports_no_gap()
             max_entry_bytes: 1_048_576,
             max_decompressed_bytes: 2_097_152,
             max_compression_ratio: 100,
+            max_record_bytes: 1_048_576,
         },
     );
     drive_until_operation_report(&worker, &pool, operation_id).await?;

@@ -34,7 +34,10 @@ fn selected_parser() -> ratatoskr_chatgpt_archive::ParserId {
         entries: Vec::new(),
         compressed_bytes: 0,
         decompressed_bytes: 0,
-        signals: BTreeSet::from(["conversations.json".to_owned()]),
+        signals: BTreeSet::from([
+            "conversations.json".to_owned(),
+            ratatoskr_chatgpt_archive::SYNTHETIC_MARKER.to_owned(),
+        ]),
     };
     match registry.select(&inventory, AcquisitionMode::ConsumerExport) {
         ParserSelection::Selected(parser) => parser,
@@ -251,6 +254,7 @@ async fn execute_registered(
             max_entry_bytes: 1_048_576,
             max_decompressed_bytes: 2_097_152,
             max_compression_ratio: 100,
+            max_record_bytes: 1_048_576,
         },
     )
     .inspect(&raw)

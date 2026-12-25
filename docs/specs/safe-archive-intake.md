@@ -16,7 +16,7 @@ The whole archive is refused before any entry is extracted when one of these is 
 | Outcome | Cause |
 |---|---|
 | `UnsupportedFormat` | not a readable ZIP |
-| `UnsafePath` | empty name, absolute path, parent path (`..`), leading backslash, or a colon |
+| `UnsafePath` | empty name, absolute path, parent path (`..`), leading backslash, or a drive prefix such as `C:` |
 | `DuplicateName` | two entries normalize to the same path |
 | `SpecialFile` | the entry is neither a regular file nor a directory |
 | `LimitExceeded` | the count, one entry's size, the total size, the compressed size or the compression ratio is over its limit |
@@ -24,7 +24,11 @@ The whole archive is refused before any entry is extracted when one of these is 
 
 An entry that declares data but has no compressed bytes counts as over the ratio.
 
+A colon elsewhere in a name is accepted, because an export keeps the names that people gave their files. No name of an entry becomes a path of this service.
+
 ## Reading entries during an import
+
+The [consumer export](chatgpt-consumer-export.md) is read as a stream, by the rules of its own spec. The rules below hold for a parser that reads the whole export, which is the synthetic one.
 
 - An import and a [reparse](archive-reparse.md) inspect the archive and then read each entry whole into memory. The entry must have exactly its declared size, and this is checked only after the entry was read.
 - Every entry that is not a directory is stored in the [BlobStore](blob-storage.md), and its bytes must verify through the new `BlobRef` before a row refers to it. The row holds the export, the position in the archive, the `BlobRef`, the digest and the length, but not the entry name.

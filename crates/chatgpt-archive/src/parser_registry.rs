@@ -28,6 +28,8 @@ pub struct ParserRegistration {
     pub modes: Vec<AcquisitionMode>,
     /// Required inventory signals.
     pub required_signals: BTreeSet<String>,
+    /// Inventory signals that give the archive to another parser.
+    pub refused_signals: BTreeSet<String>,
 }
 
 /// Verified extracted evidence handed to a compiled parser implementation.
@@ -143,6 +145,8 @@ impl ParserRegistry {
             crate::SyntheticConversationsParser::registration(),
             Arc::new(crate::SyntheticConversationsParser),
         )?;
+        // The importer reads this one record by record, so it has no executor over a whole export.
+        registry.register(crate::chatgpt_export::registration())?;
         Ok(registry)
     }
 
@@ -262,6 +266,7 @@ fn compatible(
 ) -> bool {
     registration.modes.contains(&mode)
         && registration.required_signals.is_subset(&inventory.signals)
+        && registration.refused_signals.is_disjoint(&inventory.signals)
 }
 
 #[derive(Debug, PartialEq, Eq, PartialOrd, Ord)]

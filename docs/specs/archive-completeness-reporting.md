@@ -4,18 +4,25 @@ What the service says about how much of an export it understood. A claim always 
 
 ## Completeness of an import
 
-A gap names something that the export contains or references and that the importer could not store or model. There are two kinds, each reported once with a count.
+A gap names something that the export contains or references and that the importer could not store or model. Each kind is reported once with a count.
 
 | Gap | Meaning |
 |---|---|
 | `unrecognized_record` | records that the parser does not model stay only in the raw archive |
 | `missing_file` | a referenced file had no verified bytes |
+| `unreadable_record`, `unreadable_file` | a damaged, oversized or refused record or file stays only in the raw archive |
+| `unrecognized_file` | a file that the parser does not know |
+| `ambiguous_file` | one file id with several different contents |
+| `missing_message_tree` | a conversation came without its messages |
+| `unlinked_message` | a message names a parent that is not in its conversation |
+| `unreadable_time`, `replaced_character` | a time was left out, or a character was replaced |
+| `missing_part` | the export lists a file that this archive does not hold |
 
 - An export without projects, Canvas documents or assets has no gap for that reason. An export with conversations only is `complete`, and its operation is `succeeded`.
 - An import without gaps is stored as `complete`. With a gap it is `structurally_partial`, and the operation is `partially_succeeded`.
-- One report is stored per import run, with the counts of conversations, messages, assets and gaps, the number of assets without verified bytes and the number of unknown records.
+- One report is stored per import run, with the counts of conversations, messages, assets and gaps, the number of assets without verified bytes and the number of unknown records. For the [consumer export](chatgpt-consumer-export.md) the counts also hold one number per kind of gap, zero included, and `assets` counts the files with bytes.
 
-Tests: `crates/chatgpt-archive/tests/contract_projection.rs`.
+Tests: `crates/chatgpt-archive/tests/contract_projection.rs`, `crates/chatgpt-archive/tests/chatgpt_export_import.rs`.
 
 ## Reports of the reconciler
 

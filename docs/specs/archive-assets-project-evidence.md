@@ -1,6 +1,6 @@
 # Project, Canvas and asset evidence
 
-What the parser keeps about projects, Canvas documents and files, and when a file counts as archived.
+What the [synthetic parser](synthetic-conversations-parser.md) keeps about projects, Canvas documents and files, and when a file counts as archived. The [consumer export](chatgpt-consumer-export.md) has its own rules for files.
 
 ## Projects and instructions
 
@@ -31,7 +31,7 @@ Every file or generated-asset reference keeps its provider id, display name, pro
 - Only a verified asset has a `BlobRef`. A quarantined asset stays in the evidence with its anomaly code and is never reported as archived. Nothing is fetched to repair it.
 - [Intake](safe-archive-intake.md) quarantines media and HTML entries, so an asset with such bytes cannot be verified today.
 - An import stores the bytes of the archive entries in the BlobStore and registers them as extracted artifacts of the export. It records the number of assets and of assets without verified bytes.
-- Planned: a stored row for each asset. The `assets` table exists, and no import writes to it.
+- An import of the synthetic export writes no row to `assets`. The consumer export does.
 
 ## Later snapshots
 

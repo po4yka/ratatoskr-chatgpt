@@ -302,6 +302,21 @@ async fn repoint_surviving_provenance(
     .bind(exports)
     .execute(&mut **transaction)
     .await?;
+    // An export that only names a file is no evidence for its bytes.
+    sqlx::query(
+        "UPDATE chatgpt_archive.assets a
+         SET blob_ref = NULL, sha256_hex = NULL, byte_length = NULL, locally_backed_up = FALSE
+         WHERE a.sha256_hex IS NOT NULL
+           AND a.account_id IN (SELECT account_id FROM chatgpt_archive.exports
+                                WHERE id = ANY($1))
+           AND NOT EXISTS (SELECT 1 FROM chatgpt_archive.export_entity_observations o
+                           WHERE o.entity_kind = 'asset' AND o.entity_id = a.id
+                             AND o.content_digest = a.sha256_hex
+                             AND NOT (o.export_id = ANY($1)))",
+    )
+    .bind(exports)
+    .execute(&mut **transaction)
+    .await?;
     Ok(())
 }
 

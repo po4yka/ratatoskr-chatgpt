@@ -1,8 +1,8 @@
 # Developing Ratatoskr ChatGPT Archive
 
-> Status: Implemented for the synthetic export schema. Last reviewed: 2026-12-23.
+> Status: Implemented for the synthetic export and the publicly described consumer export. Last reviewed: 2026-12-25.
 
-The importer, parser registry, schema, storage, privacy deletion, reparse and portable exporter are implemented and tested against synthetic exports; the Compliance adapter and a parser for a real ChatGPT export are planned and not implemented.
+The importer, parser registry, schema, storage, privacy deletion, reparse and portable exporter are implemented and tested against synthetic exports. The parser of the consumer export is written from public descriptions, and no real export was read yet. The Compliance adapter is planned and not implemented.
 
 ## Toolchain
 

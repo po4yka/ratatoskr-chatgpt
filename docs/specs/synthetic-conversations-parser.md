@@ -1,9 +1,9 @@
 # Synthetic conversations parser
 
-The only registered parser. It reads the synthetic export that this repository documents and tests with. It is no claim about real ChatGPT exports: [owner-fixture-discovery.md](owner-fixture-discovery.md) says when one can be supported.
+The parser of the synthetic export that this repository documents and tests with. It says nothing about real ChatGPT exports, which [another parser](chatgpt-consumer-export.md) reads.
 
 - Schema: `chatgpt.synthetic.conversations-json`. Parser: `synthetic-conversations`, version `0.1.0`. Every result carries both.
-- It accepts the acquisition mode `consumer_export` and needs the file `conversations.json` at the root of the archive. The registry also selects it for a file of that name in a folder, and the import then fails. It runs only after the [registry](parser-registry.md) selected it.
+- It accepts the acquisition mode `consumer_export` and needs the files `conversations.json` and `ratatoskr-synthetic-export.json` at the root of the archive. The second one is the marker of the synthetic schema, and its content is not read. The registry also selects it for files of these names in a folder, and the import then fails. It runs only after the [registry](parser-registry.md) selected it.
 
 ## Input
 

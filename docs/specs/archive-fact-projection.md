@@ -10,6 +10,8 @@ The facts are built from the stored rows and queued in the transaction that writ
 2. one `ai_archive.project.added.v1` or `ai_archive.project.updated.v1` per changed project,
 3. one `ai_archive.conversation.added.v1` or `ai_archive.conversation.updated.v1` per changed conversation.
 
+- One conversation is read, announced and dropped before the next one.
+- Only prose leaves the archive. Every part that is not `text` is a `withheld_part` with its stored kind as `source_kind` and its size as `byte_size`: images and files, the reasoning of the model, tool calls and tool output, the repeated instructions, and content that the parser does not know, because a new kind can be any of these.
 - Every outbox row holds the complete `EventEnvelope`, never a bare payload.
 - The digest of a conversation comes only from the contract function. A project or conversation whose digest equals the last one announced sends nothing. The first announcement is `added`, and every later one is `updated`.
 - A reparse with the same digests queues nothing. A reparse with one changed conversation queues exactly one `conversation.updated`. It queues `archive.imported` only together with a changed record.
@@ -26,4 +28,4 @@ The owner of every fact is `user:<Platform user>` from `RATATOSKR__RECEIPT__PLAT
 
 A fact whose envelope is larger than `RATATOSKR__RECEIPT__MAX_EVENT_BYTES` is not queued. It is never cut or split. The service logs a WARN. For an import, the [operation report](platform-operation-report.md) of the same transaction is `partially_succeeded` with the warning `ai_archive.facts.too_large`, beside `ai_archive.import.incomplete` when the import has gaps too.
 
-Tests: `crates/chatgpt-archive/tests/contract_projection.rs`, `crates/chatgpt-archive/tests/normalized_events.rs`, `crates/chatgpt-archive/tests/cumulative_exports.rs`.
+Tests: `crates/chatgpt-archive/tests/contract_projection.rs`, `crates/chatgpt-archive/tests/chatgpt_export_import.rs`, `crates/chatgpt-archive/tests/normalized_events.rs`, `crates/chatgpt-archive/tests/cumulative_exports.rs`.

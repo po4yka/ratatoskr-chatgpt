@@ -162,6 +162,8 @@ pub struct Limits {
     pub max_archive_decompressed_bytes: u64,
     /// Maximum permitted per-entry decompression ratio.
     pub max_archive_compression_ratio: u64,
+    /// Maximum bytes of one record of an export. A larger one is skipped and reported.
+    pub max_record_bytes: u64,
 }
 
 /// One configuration violation. The offending key and the rule it broke, and
@@ -329,6 +331,7 @@ const KEY_MAX_ARCHIVE_ENTRY_BYTES: &str = "RATATOSKR__LIMITS__MAX_ARCHIVE_ENTRY_
 const KEY_MAX_ARCHIVE_DECOMPRESSED_BYTES: &str =
     "RATATOSKR__LIMITS__MAX_ARCHIVE_DECOMPRESSED_BYTES";
 const KEY_MAX_ARCHIVE_COMPRESSION_RATIO: &str = "RATATOSKR__LIMITS__MAX_ARCHIVE_COMPRESSION_RATIO";
+const KEY_MAX_RECORD_BYTES: &str = "RATATOSKR__LIMITS__MAX_RECORD_BYTES";
 const KEY_RECEIPT_STAGING_ROOT: &str = "RATATOSKR__STORAGE__RECEIPT_STAGING_ROOT";
 const KEY_TENANT_TOKENS: &str = "RATATOSKR__RECEIPT__TENANT_TOKENS";
 const KEY_PLATFORM_ACCOUNTS: &str = "RATATOSKR__RECEIPT__PLATFORM_ACCOUNTS";
@@ -428,6 +431,10 @@ fn apply_entry(config: &mut Config, key: &str, value: &str, violations: &mut Vec
         },
         KEY_MAX_ARCHIVE_COMPRESSION_RATIO => match parse_positive::<u64>(value) {
             Ok(parsed) => config.limits.max_archive_compression_ratio = parsed,
+            Err(rule) => violations.push(refused(rule)),
+        },
+        KEY_MAX_RECORD_BYTES => match parse_positive::<u64>(value) {
+            Ok(parsed) => config.limits.max_record_bytes = parsed,
             Err(rule) => violations.push(refused(rule)),
         },
         KEY_RECEIPT_STAGING_ROOT => match parse_absolute_path(value) {
@@ -571,6 +578,7 @@ impl Default for Config {
                 max_archive_entry_bytes: 2_147_483_648,
                 max_archive_decompressed_bytes: 34_359_738_368,
                 max_archive_compression_ratio: 100,
+                max_record_bytes: 104_857_600,
             },
         }
     }

@@ -3,24 +3,55 @@
 use std::sync::Arc;
 
 use bytes::Bytes;
-use futures_util::stream;
-use ratatoskr_ai_archive_contracts::{AiGap, AiGapKind};
-use ratatoskr_event_envelope::{EventEnvelope, EventPayload};
-use ratatoskr_identifiers::{BlobRef, EntityRef, EventId, Extensions, SafeMessage, WireTimestamp};
+
+use ratatoskr_ai_archive_contracts::AiGap;
+use ratatoskr_identifiers::BlobRef;
 use sqlx::PgPool;
 use uuid::Uuid;
 
 use crate::contract_projection::{FactScope, HeadPolicy, project_import_facts};
+use crate::normalized_persist::{ExportScope, persist_records};
 use crate::owner::OwnerResolver;
 use crate::privacy_deletion::service::lock_tenant;
+use crate::receipt::report::ImportSummary;
 use crate::reparse::{
-    ReparseError, ReparsePlan, compare, current_projection, persist_artifacts, persist_projection,
-    read_artifacts,
+    ReparseError, ReparsePlan, compare, current_projection, persist_artifacts, read_artifacts,
 };
 use crate::{
-    AcquisitionMode, ArchiveInspector, ArchiveLimits, BlobStore, ParsedConversations,
-    ParserExecutionError, ParserExecutionInput, ParserRegistry,
+    AcquisitionMode, ArchiveInspector, ArchiveInventory, ArchiveLimits, BlobStore,
+    ParserExecutionError, ParserExecutionInput, ParserId, ParserRegistry,
 };
+
+mod gaps;
+mod report;
+mod stream;
+
+use gaps::{import_gaps, import_summary};
+use report::{
+    enqueue_failed_reports, enqueue_operation_reports, enqueue_operation_reports_in,
+    load_import_summary,
+};
+
+/// One received archive and the run that imports it.
+#[derive(Debug)]
+struct Pending {
+    run: Uuid,
+    export: Uuid,
+    archive: Uuid,
+    tenant: Uuid,
+}
+
+/// What a finished import says about itself.
+#[derive(Debug)]
+struct Outcome<'a> {
+    parser: &'a ParserId,
+    schema_id: &'a str,
+    summary: ImportSummary,
+    counts: serde_json::Value,
+    gaps: Vec<AiGap>,
+    missing_assets: u64,
+    unknown_records: u64,
+}
 
 /// Restart-safe executor for raw archives whose receipt transaction reached `stored`.
 #[derive(Debug, Clone)]
@@ -88,14 +119,12 @@ impl InitialImportWorker {
                         e.acquisition_mode, r.state
                  FROM chatgpt_archive.import_runs r
                  JOIN chatgpt_archive.exports e ON e.id = r.export_id
-                 WHERE r.state IN ('stored', 'inspected', 'parsed', 'reconciled')
+                 WHERE (r.state IN ('stored', 'inspected', 'parsed', 'reconciled')
+                        AND (r.next_attempt_at IS NULL OR r.next_attempt_at <= now()))
                     OR (r.state IN ('completed', 'partial', 'failed') AND EXISTS (
                         SELECT 1 FROM chatgpt_archive.platform_operation_imports p
                         WHERE p.import_run_id = r.id AND p.reported_at IS NULL))
-                 ORDER BY EXISTS (
-                     SELECT 1 FROM chatgpt_archive.platform_operation_imports p
-                     WHERE p.import_run_id = r.id AND p.reported_at IS NULL
-                 ) DESC, r.started_at, r.id
+                 ORDER BY COALESCE(r.next_attempt_at, r.started_at), r.id
                  LIMIT 1",
             )
             .fetch_optional(&self.pool)
@@ -122,32 +151,38 @@ impl InitialImportWorker {
             return Ok(1);
         }
 
-        let prepared = self
-            .build_initial_plan(export_id, archive_id, tenant_id, raw_json, &mode)
-            .await;
-        let (plan, stored_artifacts) = match prepared {
-            Ok(prepared) => prepared,
+        let pending = Pending {
+            run: run_id,
+            export: export_id,
+            archive: archive_id,
+            tenant: tenant_id,
+        };
+        claim_attempt(&self.pool, run_id).await?;
+        match self.import(&pending, raw_json, &mode).await {
+            Ok(()) => Ok(1),
             Err(error) if is_permanent_import_error(&error) => {
                 mark_permanent_failure(&self.pool, run_id, export_id, tenant_id, &error).await?;
-                return Ok(1);
+                Ok(1)
             }
-            Err(error) => return Err(error),
-        };
-        self.persist_initial_plan(run_id, archive_id, &plan, &stored_artifacts)
-            .await?;
-        Ok(1)
+            Err(error) => {
+                tracing::warn!(
+                    class = failure_class(&error),
+                    run_id = %run_id,
+                    "an import attempt failed and will be repeated"
+                );
+                Err(error)
+            }
+        }
     }
 
-    async fn build_initial_plan(
+    /// Imports one archive with the parser that its structure selects.
+    async fn import(
         &self,
-        export_id: Uuid,
-        archive_id: Uuid,
-        tenant_id: Uuid,
+        pending: &Pending,
         raw_json: serde_json::Value,
         mode: &str,
-    ) -> Result<(ReparsePlan, Vec<BlobRef>), ReparseError> {
+    ) -> Result<(), ReparseError> {
         let raw: BlobRef = serde_json::from_value(raw_json)?;
-        self.blobs.verify(&raw).await?;
         let acquisition = AcquisitionMode::parse(mode).ok_or(ReparseError::Conflict)?;
         let inventory = ArchiveInspector::new(self.blobs.clone(), self.limits.clone())
             .inspect(&raw)
@@ -158,6 +193,24 @@ impl InitialImportWorker {
                 return Err(ReparseError::Conflict);
             }
         };
+        if crate::chatgpt_export::is_parser(&selected) {
+            return self.import_stream(pending, &raw, &selected).await;
+        }
+        let (plan, stored_artifacts) = self
+            .build_initial_plan(pending, raw, inventory, acquisition, selected)
+            .await?;
+        self.persist_initial_plan(pending, &plan, &stored_artifacts)
+            .await
+    }
+
+    async fn build_initial_plan(
+        &self,
+        pending: &Pending,
+        raw: BlobRef,
+        inventory: ArchiveInventory,
+        acquisition: AcquisitionMode,
+        selected: ParserId,
+    ) -> Result<(ReparsePlan, Vec<BlobRef>), ReparseError> {
         let parser = self
             .registry
             .find_exact(&selected, &inventory, acquisition)
@@ -181,14 +234,16 @@ impl InitialImportWorker {
                 self.blobs
                     .store(
                         "application/octet-stream",
-                        stream::iter([Ok::<Bytes, std::io::Error>(artifact.bytes.clone())]),
+                        futures_util::stream::iter([Ok::<Bytes, std::io::Error>(
+                            artifact.bytes.clone(),
+                        )]),
                     )
                     .await?,
             );
         }
-        let current = current_projection(&self.pool, export_id).await?;
+        let current = current_projection(&self.pool, pending.export).await?;
         let report = compare(
-            archive_id,
+            pending.archive,
             selected,
             raw.digest.hex.as_str().to_owned(),
             &current,
@@ -199,8 +254,8 @@ impl InitialImportWorker {
                 report,
                 registry_fingerprint: String::new(),
                 input_projection_fingerprint: String::new(),
-                tenant_id,
-                export_id,
+                tenant_id: pending.tenant,
+                export_id: pending.export,
                 raw_ref: raw,
                 inventory,
                 artifacts,
@@ -212,48 +267,81 @@ impl InitialImportWorker {
 
     async fn persist_initial_plan(
         &self,
-        run_id: Uuid,
-        archive_id: Uuid,
+        pending: &Pending,
         plan: &ReparsePlan,
         stored_artifacts: &[BlobRef],
     ) -> Result<(), ReparseError> {
         let gaps = import_gaps(&plan.parsed)?;
         let summary = import_summary(&plan.parsed, gaps.len());
-        let completeness_status = if summary.completeness
-            == ratatoskr_ai_archive_contracts::AiArchiveCompleteness::Complete
-        {
-            "complete"
-        } else {
-            "structurally_partial"
+        let Some(mut tx) = self.begin(pending).await? else {
+            return Ok(());
         };
-        let terminal_state = if summary.completeness
-            == ratatoskr_ai_archive_contracts::AiArchiveCompleteness::Complete
-        {
-            "completed"
-        } else {
-            "partial"
-        };
+        persist_artifacts(&mut tx, &self.blobs, plan, stored_artifacts).await?;
+        persist_records(
+            &mut tx,
+            &ExportScope {
+                account_id: plan.tenant_id,
+                export_id: plan.export_id,
+                parser: &plan.parsed.parser,
+            },
+            &plan.parsed,
+        )
+        .await?;
+        let missing_assets = plan
+            .parsed
+            .assets
+            .iter()
+            .filter(|asset| asset.blob.is_none())
+            .count();
+        self.finish(
+            tx,
+            pending,
+            Outcome {
+                parser: &plan.parsed.parser,
+                schema_id: &plan.parsed.schema_id,
+                counts: serde_json::json!({
+                    "conversations": summary.conversation_count,
+                    "messages": summary.message_count,
+                    "assets": summary.asset_count,
+                    "gaps": summary.gap_count,
+                }),
+                summary,
+                gaps,
+                missing_assets: u64::try_from(missing_assets).unwrap_or(u64::MAX),
+                unknown_records: u64::try_from(plan.parsed.raw_records.len()).unwrap_or(u64::MAX),
+            },
+        )
+        .await
+    }
 
+    /// Opens the transaction of an import, or answers `None` when the run has ended.
+    async fn begin(
+        &self,
+        pending: &Pending,
+    ) -> Result<Option<sqlx::Transaction<'static, sqlx::Postgres>>, ReparseError> {
         let mut tx = self.pool.begin().await?;
-        lock_tenant(&mut tx, plan.tenant_id).await?;
-        let current_state: String = sqlx::query_scalar(
+        lock_tenant(&mut tx, pending.tenant).await?;
+        let state: String = sqlx::query_scalar(
             "SELECT state FROM chatgpt_archive.import_runs WHERE id = $1 FOR UPDATE",
         )
-        .bind(run_id)
+        .bind(pending.run)
         .fetch_one(&mut *tx)
         .await?;
-        if matches!(current_state.as_str(), "completed" | "partial") {
-            tx.rollback().await?;
-            return Ok(());
-        }
-        persist_artifacts(&mut tx, &self.blobs, plan, stored_artifacts).await?;
-        persist_projection(&mut tx, plan).await?;
-        let counts = serde_json::json!({
-            "conversations": summary.conversation_count,
-            "messages": summary.message_count,
-            "assets": summary.asset_count,
-            "gaps": summary.gap_count,
-        });
+        let ended = matches!(state.as_str(), "completed" | "partial" | "failed");
+        Ok((!ended).then_some(tx))
+    }
+
+    /// Writes the report, the terminal state, the facts and the operation reports, and commits.
+    ///
+    /// Facts first, in the transaction that persisted the rows they are read from: by the time
+    /// Platform sees the operation finish, they are already queued.
+    async fn finish(
+        &self,
+        mut tx: sqlx::Transaction<'static, sqlx::Postgres>,
+        pending: &Pending,
+        outcome: Outcome<'_>,
+    ) -> Result<(), ReparseError> {
+        let complete = outcome.gaps.is_empty();
         sqlx::query(
             "INSERT INTO chatgpt_archive.completeness_reports
              (id, import_run_id, status, counts, warnings, gaps, missing_assets,
@@ -262,21 +350,16 @@ impl InitialImportWorker {
              ON CONFLICT (import_run_id) DO NOTHING",
         )
         .bind(Uuid::now_v7())
-        .bind(run_id)
-        .bind(completeness_status)
-        .bind(counts)
-        .bind(serde_json::to_value(&gaps)?)
-        .bind(
-            i32::try_from(
-                plan.parsed
-                    .assets
-                    .iter()
-                    .filter(|asset| asset.blob.is_none())
-                    .count(),
-            )
-            .unwrap_or(i32::MAX),
-        )
-        .bind(i32::try_from(plan.parsed.raw_records.len()).unwrap_or(i32::MAX))
+        .bind(pending.run)
+        .bind(if complete {
+            "complete"
+        } else {
+            "structurally_partial"
+        })
+        .bind(outcome.counts)
+        .bind(serde_json::to_value(&outcome.gaps)?)
+        .bind(i32::try_from(outcome.missing_assets).unwrap_or(i32::MAX))
+        .bind(i32::try_from(outcome.unknown_records).unwrap_or(i32::MAX))
         .execute(&mut *tx)
         .await?;
         sqlx::query(
@@ -284,37 +367,21 @@ impl InitialImportWorker {
              SET state = $2, parser_name = $3, parser_version = $4, schema_id = $5,
                  finished_at = now() WHERE id = $1",
         )
-        .bind(run_id)
-        .bind(terminal_state)
-        .bind(&plan.parsed.parser.name)
-        .bind(&plan.parsed.parser.version)
-        .bind(&plan.parsed.schema_id)
+        .bind(pending.run)
+        .bind(if complete { "completed" } else { "partial" })
+        .bind(&outcome.parser.name)
+        .bind(&outcome.parser.version)
+        .bind(outcome.schema_id)
         .execute(&mut *tx)
         .await?;
-        self.project_and_report(&mut tx, run_id, archive_id, plan, summary)
-            .await?;
-        tx.commit().await?;
-        Ok(())
-    }
-
-    /// Facts first, in the transaction that persisted the rows they are read from: by the time
-    /// Platform sees the operation finish, they are already queued.
-    async fn project_and_report(
-        &self,
-        tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-        run_id: Uuid,
-        archive_id: Uuid,
-        plan: &ReparsePlan,
-        summary: crate::receipt::report::ImportSummary,
-    ) -> Result<(), ReparseError> {
         let projected = project_import_facts(
-            tx,
+            &mut tx,
             &self.owners,
             &FactScope {
-                archive_id,
-                export_id: plan.export_id,
-                account_id: plan.tenant_id,
-                parser: &plan.parsed.parser,
+                archive_id: pending.archive,
+                export_id: pending.export,
+                account_id: pending.tenant,
+                parser: outcome.parser,
                 head: HeadPolicy::Always,
                 max_event_bytes: self.max_event_bytes,
             },
@@ -328,25 +395,43 @@ impl InitialImportWorker {
              SET counts = counts || jsonb_build_object('facts_too_large', $2::bigint)
              WHERE import_run_id = $1",
         )
-        .bind(run_id)
+        .bind(pending.run)
         .bind(i64::from(projected.too_large))
-        .execute(&mut **tx)
+        .execute(&mut *tx)
         .await?;
-        let summary = crate::receipt::report::ImportSummary {
-            facts_too_large: projected.too_large,
-            ..summary
-        };
         enqueue_operation_reports_in(
-            tx,
-            run_id,
-            plan.export_id,
-            archive_id,
-            plan.tenant_id,
-            summary,
+            &mut tx,
+            pending.run,
+            pending.export,
+            pending.archive,
+            pending.tenant,
+            ImportSummary {
+                facts_too_large: projected.too_large,
+                ..outcome.summary
+            },
         )
         .await?;
+        tx.commit().await?;
         Ok(())
     }
+}
+
+/// Counts an attempt before it starts, so that a run which ends the process goes behind the
+/// others too. The first repetition may start at once. Then the wait starts at 5 seconds and
+/// doubles, up to 5 minutes.
+async fn claim_attempt(pool: &PgPool, run_id: Uuid) -> Result<(), sqlx::Error> {
+    sqlx::query(
+        "UPDATE chatgpt_archive.import_runs
+         SET attempt_count = attempt_count + 1,
+             next_attempt_at = now() + CASE WHEN attempt_count = 0 THEN interval '0'
+                 ELSE least(interval '5 seconds' * power(2, least(attempt_count, 10) - 1),
+                            interval '5 minutes') END
+         WHERE id = $1",
+    )
+    .bind(run_id)
+    .execute(pool)
+    .await?;
+    Ok(())
 }
 
 const fn is_permanent_import_error(error: &ReparseError) -> bool {
@@ -363,11 +448,16 @@ const fn is_permanent_import_error(error: &ReparseError) -> bool {
     )
 }
 
-/// The closed log class of a permanent import failure (XR-021 CONTRACTS.md R3-07 rule 2).
-const fn permanent_failure_class(error: &ReparseError) -> &'static str {
+/// The closed log class of an import failure (XR-021 CONTRACTS.md R3-07 rule 2).
+const fn failure_class(error: &ReparseError) -> &'static str {
     match error {
+        ReparseError::Blob(
+            crate::BlobStoreError::Unavailable(_) | crate::BlobStoreError::Stream(_),
+        )
+        | ReparseError::BlobUnavailable => "blob_unavailable",
         ReparseError::Intake(_) | ReparseError::Blob(_) => "archive_invalid",
         ReparseError::Conflict => "reparse_conflict",
+        ReparseError::Store(_) => "database_failed",
         _ => "parse_failed",
     }
 }
@@ -394,244 +484,10 @@ async fn mark_permanent_failure(
     if marked.rows_affected() > 0 {
         // The class and the run id only: never an archive path, name or content.
         tracing::warn!(
-            class = permanent_failure_class(error),
+            class = failure_class(error),
             run_id = %run_id,
             "import failed permanently"
         );
     }
     Ok(())
-}
-
-/// Queues the `failed` operation report of every operation bound to `run_id` that has not been
-/// reported yet, once each.
-async fn enqueue_failed_reports(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    run_id: Uuid,
-    export_id: Uuid,
-    tenant_id: Uuid,
-) -> Result<(), ReparseError> {
-    let operations: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT operation_id FROM chatgpt_archive.platform_operation_imports
-         WHERE import_run_id = $1 AND reported_at IS NULL ORDER BY operation_id",
-    )
-    .bind(run_id)
-    .fetch_all(&mut **tx)
-    .await?;
-    for operation_id in operations {
-        let report =
-            crate::receipt::report::failed(crate::receipt::PlatformOperation { operation_id })?;
-        let payload = operation_report_envelope(&report)?;
-        sqlx::query(
-            "INSERT INTO chatgpt_archive.outbox_events
-             (event_type, aggregate_id, tenant_id, export_id, payload, correlation_id,
-              deduplication_key)
-             VALUES ('platform.operation.reported.v1', $1, $2, $3, $4, $1, $5)
-             ON CONFLICT DO NOTHING",
-        )
-        .bind(operation_id)
-        .bind(tenant_id)
-        .bind(export_id)
-        .bind(serde_json::to_value(payload)?)
-        .bind(format!("platform.operation.reported.v1:{operation_id}"))
-        .execute(&mut **tx)
-        .await?;
-        sqlx::query(
-            "UPDATE chatgpt_archive.platform_operation_imports SET reported_at = now()
-             WHERE operation_id = $1 AND reported_at IS NULL",
-        )
-        .bind(operation_id)
-        .execute(&mut **tx)
-        .await?;
-    }
-    Ok(())
-}
-
-/// The named holes of an import, one entry per kind, so that an incomplete import
-/// always says what is missing (contract invariant A1).
-///
-/// A gap names something the export contains or references and the importer could not store
-/// or model. The absence of an optional section (projects, canvas, assets) is not a gap
-/// (XR-021 CONTRACTS.md R3-05).
-fn import_gaps(parsed: &ParsedConversations) -> Result<Vec<AiGap>, ReparseError> {
-    let unavailable_assets = parsed
-        .assets
-        .iter()
-        .filter(|asset| asset.blob.is_none())
-        .count();
-    let mut gaps = Vec::new();
-    for (present, kind, detail, affected) in [
-        (
-            !parsed.raw_records.is_empty(),
-            "unrecognized_record",
-            "Records this parser does not model are preserved only in the raw archive.",
-            Some(parsed.raw_records.len()),
-        ),
-        (
-            unavailable_assets > 0,
-            "missing_file",
-            "Referenced files were not available as verified bytes.",
-            Some(unavailable_assets),
-        ),
-    ] {
-        if present {
-            gaps.push(AiGap {
-                gap_kind: AiGapKind::parse(kind).map_err(|_| ReparseError::Conflict)?,
-                detail: SafeMessage::parse(detail).map_err(|_| ReparseError::Conflict)?,
-                external_ref: None,
-                affected_count: affected.and_then(|count| u32::try_from(count).ok()),
-                extensions: Extensions::new(),
-            });
-        }
-    }
-    Ok(gaps)
-}
-
-fn import_summary(
-    parsed: &ParsedConversations,
-    gap_entries: usize,
-) -> crate::receipt::report::ImportSummary {
-    let conversations = parsed.conversations.len();
-    let messages = parsed
-        .conversations
-        .iter()
-        .map(|conversation| conversation.messages.len())
-        .sum::<usize>();
-    let stored_assets = parsed
-        .assets
-        .iter()
-        .filter(|asset| asset.blob.is_some())
-        .count();
-    let completeness = if gap_entries == 0 {
-        ratatoskr_ai_archive_contracts::AiArchiveCompleteness::Complete
-    } else {
-        ratatoskr_ai_archive_contracts::AiArchiveCompleteness::StructurallyPartial
-    };
-    crate::receipt::report::ImportSummary {
-        completeness,
-        conversation_count: u32::try_from(conversations).unwrap_or(u32::MAX),
-        message_count: u32::try_from(messages).unwrap_or(u32::MAX),
-        asset_count: u32::try_from(stored_assets).unwrap_or(u32::MAX),
-        gap_count: u32::try_from(gap_entries).unwrap_or(u32::MAX),
-        warning_count: 0,
-        facts_too_large: 0,
-    }
-}
-
-async fn load_import_summary(
-    pool: &PgPool,
-    run_id: Uuid,
-) -> Result<crate::receipt::report::ImportSummary, ReparseError> {
-    let (status, counts, warnings): (String, serde_json::Value, serde_json::Value) =
-        sqlx::query_as(
-            "SELECT status, counts, warnings FROM chatgpt_archive.completeness_reports
-         WHERE import_run_id = $1",
-        )
-        .bind(run_id)
-        .fetch_one(pool)
-        .await?;
-    let count = |name: &str| {
-        counts
-            .get(name)
-            .and_then(serde_json::Value::as_u64)
-            .and_then(|value| u32::try_from(value).ok())
-            .unwrap_or_default()
-    };
-    let completeness = if status == "complete" {
-        ratatoskr_ai_archive_contracts::AiArchiveCompleteness::Complete
-    } else {
-        ratatoskr_ai_archive_contracts::AiArchiveCompleteness::StructurallyPartial
-    };
-    Ok(crate::receipt::report::ImportSummary {
-        completeness,
-        conversation_count: count("conversations"),
-        message_count: count("messages"),
-        asset_count: count("assets"),
-        gap_count: count("gaps"),
-        warning_count: warnings
-            .as_array()
-            .map_or(0, |values| u32::try_from(values.len()).unwrap_or(u32::MAX)),
-        facts_too_large: count("facts_too_large"),
-    })
-}
-
-async fn enqueue_operation_reports(
-    pool: &PgPool,
-    run_id: Uuid,
-    export_id: Uuid,
-    archive_id: Uuid,
-    tenant_id: Uuid,
-    summary: crate::receipt::report::ImportSummary,
-) -> Result<(), ReparseError> {
-    let mut tx = pool.begin().await?;
-    enqueue_operation_reports_in(&mut tx, run_id, export_id, archive_id, tenant_id, summary)
-        .await?;
-    tx.commit().await?;
-    Ok(())
-}
-
-async fn enqueue_operation_reports_in(
-    tx: &mut sqlx::Transaction<'_, sqlx::Postgres>,
-    run_id: Uuid,
-    export_id: Uuid,
-    archive_id: Uuid,
-    tenant_id: Uuid,
-    summary: crate::receipt::report::ImportSummary,
-) -> Result<(), ReparseError> {
-    let operations: Vec<Uuid> = sqlx::query_scalar(
-        "SELECT operation_id FROM chatgpt_archive.platform_operation_imports
-         WHERE import_run_id = $1 AND reported_at IS NULL ORDER BY operation_id",
-    )
-    .bind(run_id)
-    .fetch_all(&mut **tx)
-    .await?;
-    for operation_id in operations {
-        let report = crate::receipt::report::imported(
-            crate::receipt::PlatformOperation { operation_id },
-            archive_id,
-            summary,
-        )?;
-        let payload = operation_report_envelope(&report)?;
-        sqlx::query(
-            "INSERT INTO chatgpt_archive.outbox_events
-             (event_type, aggregate_id, tenant_id, export_id, payload, correlation_id,
-              deduplication_key)
-             VALUES ('platform.operation.reported.v1', $1, $2, $3, $4, $1, $5)
-             ON CONFLICT DO NOTHING",
-        )
-        .bind(operation_id)
-        .bind(tenant_id)
-        .bind(export_id)
-        .bind(serde_json::to_value(payload)?)
-        .bind(format!("platform.operation.reported.v1:{operation_id}"))
-        .execute(&mut **tx)
-        .await?;
-        sqlx::query(
-            "UPDATE chatgpt_archive.platform_operation_imports SET reported_at = now()
-             WHERE operation_id = $1 AND reported_at IS NULL",
-        )
-        .bind(operation_id)
-        .execute(&mut **tx)
-        .await?;
-    }
-    Ok(())
-}
-
-fn operation_report_envelope(
-    report: &ratatoskr_operation_contracts::OperationReported,
-) -> Result<EventEnvelope, ReparseError> {
-    let event_id = EventId::new_v7();
-    let mut envelope: EventEnvelope = serde_json::from_value(serde_json::json!({
-        "event_id": event_id,
-        "event_type": ratatoskr_operation_contracts::OperationReported::EVENT_TYPE,
-        "occurred_at": WireTimestamp::now(),
-        "producer": "ratatoskr-chatgpt",
-        "aggregate_id": EntityRef::from(report.operation_id),
-        "correlation_id": event_id.as_entity_ref(),
-        "schema_version": 1,
-        "payload": {}
-    }))?;
-    envelope
-        .set_payload(report)
-        .map_err(|_| ReparseError::Conflict)?;
-    Ok(envelope)
 }

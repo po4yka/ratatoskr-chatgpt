@@ -35,10 +35,12 @@ Tests: `crates/chatgpt-archive/tests/receipt_receiver.rs`, `crates/chatgpt-archi
 ## Import worker
 
 - The worker runs while the receipt is mounted. It looks for work every 250 ms and handles one run per pass. A run that was stored before a restart is picked up without a new upload.
-- It verifies the raw blob, inspects it, selects a parser and parses. Then one transaction writes the normalized rows, the completeness report, the final state, the [facts](archive-fact-projection.md) and the [operation report](platform-operation-report.md).
+- It verifies the raw blob, inspects it and selects a parser. One transaction writes the normalized rows, the completeness report, the final state, the [facts](archive-fact-projection.md) and the [operation report](platform-operation-report.md).
 - The result comes only from what the parser observed. A run without a gap is `completed`, and a run with a gap is `partial`. The [completeness spec](archive-completeness-reporting.md) says what a gap is. Missing or malformed evidence never becomes a successful result.
 - These failures are permanent and make the run `failed`: an unsafe or malformed archive, no parser or several parsers, a parser failure, and a raw blob that is missing or does not verify. Any other error, such as an unavailable store or database, leaves the run for a later pass.
+- An attempt is counted in `import_runs.attempt_count` before it starts, so an archive that ends the process is counted too. The run then goes behind the others, and one bad archive does not stop the next. The first repetition can start at once. After that the wait starts at 5 seconds and doubles, up to 5 minutes. The number of attempts has no limit.
+- An attempt that will be repeated logs one WARN with the run id and a class, such as `database_failed` or `blob_unavailable`.
 - A permanent failure logs one WARN with the run id and the class `archive_invalid`, `parse_failed` or `reparse_conflict`. The line never holds an archive path, name or content.
 - When an upload duplicates an export whose import `failed`, the new operation gets the same `failed` report (`chatgpt.archive.invalid`, not retryable) exactly once.
 
-Tests: `services/chatgpt-archive/tests/boot.rs`, `crates/chatgpt-archive/tests/contract_projection.rs`.
+Tests: `services/chatgpt-archive/tests/boot.rs`, `crates/chatgpt-archive/tests/contract_projection.rs`, `crates/chatgpt-archive/tests/chatgpt_export_import.rs`.

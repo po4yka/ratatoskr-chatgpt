@@ -1,7 +1,7 @@
 # Ratatoskr ChatGPT Archive Architecture
 
-> Status: target architecture. The service exists for a synthetic export schema; the README section
-> Project status says what works today. These lists are the early target and differ from the tree: the
+> Status: target architecture. The service imports the synthetic export and the publicly described consumer
+> export; the README section Project status says what works today. These lists are the early target and differ from the tree: the
 > crates in section 3, the tables in section 4, the mode names in section 5, the import states in
 > section 9, the portable layout in section 19, the message names in section 21 and the metric names in
 > section 26. For the current names read `schema.sql`, `DATA_MODEL.md` and the README. Export formats

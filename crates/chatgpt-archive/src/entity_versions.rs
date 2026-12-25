@@ -16,9 +16,11 @@ use crate::ParsedConversation;
 
 type Tx<'a> = Transaction<'a, Postgres>;
 
-/// The observation kinds that carry a version.
+/// The observation kinds that name what the export presented.
 pub(crate) const PROJECT: &str = "project";
 pub(crate) const CONVERSATION: &str = "conversation";
+/// An asset has no version: its observation names the digest of the bytes that the export held.
+pub(crate) const ASSET: &str = "asset";
 
 /// What one export presented of a project: exactly the content of the project row and the parser
 /// stamp the row carried when this content was first written.
@@ -56,7 +58,7 @@ pub(crate) async fn observe(
     export_id: Uuid,
     kind: &str,
     entity_id: Uuid,
-    digest: &str,
+    digest: Option<&str>,
 ) -> Result<(), sqlx::Error> {
     sqlx::query(
         "INSERT INTO chatgpt_archive.export_entity_observations

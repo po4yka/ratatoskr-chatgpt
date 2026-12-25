@@ -45,8 +45,9 @@ A provider download is hostile input too, because the user's files are inside it
 ### Schema detection and parsers
 
 - Give each detected schema a stable identifier, and give each parser a version and fixtures.
-- Do not treat an unofficial sample as a permanent provider schema. A claim of support for a real export
-  needs the admission process in [`testing/OWNER_FIXTURE_DISCOVERY.md`](testing/OWNER_FIXTURE_DISCOVERY.md).
+- Do not treat an unofficial sample as a permanent provider schema. A claim of support names its
+  evidence. A fixture from a real export needs the admission process in
+  [`testing/OWNER_FIXTURE_DISCOVERY.md`](testing/OWNER_FIXTURE_DISCOVERY.md).
 - Keep unknown files, sections and record variants as raw references where that is safe.
 - A parser upgrade creates a new normalized revision through a reprocessing run. It does not rewrite an
   earlier interpretation without evidence.

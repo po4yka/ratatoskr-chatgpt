@@ -29,6 +29,7 @@ pub const HANDLED_REFERENCES: &[(&str, &str)] = &[
     ("exports", "account_id"),
     ("projects", "account_id"),
     ("conversations", "account_id"),
+    ("assets", "account_id"),
     ("import_runs", "export_id"),
     ("completeness_reports", "import_run_id"),
     ("raw_records", "export_id"),
