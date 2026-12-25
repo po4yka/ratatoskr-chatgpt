@@ -294,6 +294,12 @@ async fn receipt_and_operator_planes_are_separate_listeners()
     let envelope: ratatoskr_error_contracts::ErrorEnvelope = serde_json::from_str(&receipt.body)?;
     assert_eq!(envelope.code.as_str(), "chatgpt.auth.unauthenticated");
 
+    let read =
+        status_of(reqwestless::exchange(receipt_port, "GET", "/v1/chatgpt/conversations").await)?;
+    assert_eq!(read.code, 401, "a read without a user is unauthenticated");
+    let envelope: ratatoskr_error_contracts::ErrorEnvelope = serde_json::from_str(&read.body)?;
+    assert_eq!(envelope.code.as_str(), "chatgpt.auth.unauthenticated");
+
     for operator_route in ["/metrics", "/health/ready", "/health/live", "/version"] {
         let on_receipt =
             status_of(reqwestless::exchange(receipt_port, "GET", operator_route).await)?;
@@ -316,6 +322,12 @@ async fn receipt_and_operator_planes_are_separate_listeners()
     assert_eq!(
         receipt_on_operator.code, 404,
         "the receipt route is never served on the operator listener"
+    );
+    let read_on_operator =
+        status_of(reqwestless::exchange(admin_port, "GET", "/v1/chatgpt/conversations").await)?;
+    assert_eq!(
+        read_on_operator.code, 404,
+        "the read routes are never served on the operator listener"
     );
     drop(service);
     database.remove().await;

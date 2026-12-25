@@ -132,14 +132,10 @@ impl core::fmt::Display for Subsystem {
 /// internal failure is unreachable through [`ArchiveError::Rejected`], so it
 /// is structurally impossible to attach a caller-influenced message or a
 /// non-500 status to one.
-///
-/// The routing kinds have no producer yet: the first public routes arrive with
-/// implementation plan item 2, and the rendering boundary they will use is
-/// proven by the contract tests now.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[non_exhaustive]
 pub enum FailureKind {
-    /// No route matched. Produced by the future public router's fallback.
+    /// No read route matched.
     RouteNotFound,
     /// The route exists, the method does not.
     MethodNotAllowed,
@@ -147,29 +143,42 @@ pub enum FailureKind {
     /// purpose: missing, malformed, revoked and expired credentials are
     /// indistinguishable to a caller.
     Unauthenticated,
-    /// The resource does not exist, or exists and is not this principal's.
-    NotFound,
+    /// The conversation does not exist, or is not this principal's. Both cases get this one answer,
+    /// here and for the three objects below.
+    ConversationNotFound,
+    /// The message or its part does not exist.
+    MessagePartNotFound,
+    /// The project does not exist.
+    ProjectNotFound,
+    /// The import does not exist.
+    ImportNotFound,
     /// The credential or claims are well formed and name a principal this deployment does not
     /// set up for archive import. Distinct from [`Self::Unauthenticated`] on purpose: a caller
     /// that treats 401 as a rejected device credential must never see this case as one.
     AccountUnmapped,
-    /// The request body is not what the route accepts.
+    /// A header, a parameter or the body is not what the route accepts.
     InvalidRequest,
     /// The declared or received archive size exceeds the accepted maximum.
     PayloadTooLarge,
+    /// A read could not reach the archive database.
+    Unavailable,
 }
 
 impl FailureKind {
     /// Every kind, in status order. The array length is the documented count,
     /// so adding a variant without updating it does not compile.
-    pub const ALL: [Self; 7] = [
+    pub const ALL: [Self; 11] = [
         Self::InvalidRequest,
         Self::Unauthenticated,
         Self::AccountUnmapped,
-        Self::NotFound,
-        Self::PayloadTooLarge,
+        Self::ConversationNotFound,
+        Self::MessagePartNotFound,
+        Self::ProjectNotFound,
+        Self::ImportNotFound,
         Self::RouteNotFound,
         Self::MethodNotAllowed,
+        Self::PayloadTooLarge,
+        Self::Unavailable,
     ];
 
     /// The only thing a client ever learns about this failure.
@@ -180,7 +189,11 @@ impl FailureKind {
             Self::MethodNotAllowed => &METHOD_NOT_ALLOWED,
             Self::Unauthenticated => &UNAUTHENTICATED,
             Self::AccountUnmapped => &ACCOUNT_UNMAPPED,
-            Self::NotFound => &NOT_FOUND,
+            Self::ConversationNotFound => &CONVERSATION_NOT_FOUND,
+            Self::MessagePartNotFound => &MESSAGE_PART_NOT_FOUND,
+            Self::ProjectNotFound => &PROJECT_NOT_FOUND,
+            Self::ImportNotFound => &IMPORT_NOT_FOUND,
+            Self::Unavailable => &UNAVAILABLE,
             Self::PayloadTooLarge => &PAYLOAD_TOO_LARGE,
             Self::InvalidRequest => &INVALID_REQUEST,
         }
@@ -198,7 +211,11 @@ impl FailureKind {
             Self::MethodNotAllowed => "method_not_allowed",
             Self::Unauthenticated => "unauthenticated",
             Self::AccountUnmapped => "unmapped_account",
-            Self::NotFound => "not_found",
+            Self::ConversationNotFound => "conversation_not_found",
+            Self::MessagePartNotFound => "message_part_not_found",
+            Self::ProjectNotFound => "project_not_found",
+            Self::ImportNotFound => "import_not_found",
+            Self::Unavailable => "unavailable",
             Self::InvalidRequest => "invalid_request",
             Self::PayloadTooLarge => "payload_too_large",
         }
@@ -252,7 +269,7 @@ static INVALID_REQUEST: LazyLock<PublicFault> = LazyLock::new(|| {
     entry(
         StatusCode::BAD_REQUEST,
         "chatgpt.request.invalid",
-        "The request body is not what this endpoint accepts.",
+        "The request is not what this endpoint accepts.",
         false,
     )
 });
@@ -290,14 +307,53 @@ static ACCOUNT_UNMAPPED: LazyLock<PublicFault> = LazyLock::new(|| {
     )
 });
 
-/// `chatgpt.archive.not_found` — 404. One answer for "not there" and "not
-/// yours": authorization runs before existence is disclosed.
-static NOT_FOUND: LazyLock<PublicFault> = LazyLock::new(|| {
+/// `chatgpt.conversation.not_found` — 404 for "not there" and "not yours" alike.
+static CONVERSATION_NOT_FOUND: LazyLock<PublicFault> = LazyLock::new(|| {
     entry(
         StatusCode::NOT_FOUND,
-        "chatgpt.archive.not_found",
-        "The requested resource does not exist.",
+        "chatgpt.conversation.not_found",
+        "The conversation does not exist.",
         false,
+    )
+});
+
+/// `chatgpt.message_part.not_found` — 404 for "not there" and "not yours" alike.
+static MESSAGE_PART_NOT_FOUND: LazyLock<PublicFault> = LazyLock::new(|| {
+    entry(
+        StatusCode::NOT_FOUND,
+        "chatgpt.message_part.not_found",
+        "The part of the message does not exist.",
+        false,
+    )
+});
+
+/// `chatgpt.project.not_found` — 404 for "not there" and "not yours" alike.
+static PROJECT_NOT_FOUND: LazyLock<PublicFault> = LazyLock::new(|| {
+    entry(
+        StatusCode::NOT_FOUND,
+        "chatgpt.project.not_found",
+        "The project does not exist.",
+        false,
+    )
+});
+
+/// `chatgpt.import.not_found` — 404 for "not there" and "not yours" alike.
+static IMPORT_NOT_FOUND: LazyLock<PublicFault> = LazyLock::new(|| {
+    entry(
+        StatusCode::NOT_FOUND,
+        "chatgpt.import.not_found",
+        "The import does not exist.",
+        false,
+    )
+});
+
+/// `chatgpt.archive.unavailable` — 503. The database did not answer a read; a later one can succeed.
+static UNAVAILABLE: LazyLock<PublicFault> = LazyLock::new(|| {
+    entry(
+        StatusCode::SERVICE_UNAVAILABLE,
+        "chatgpt.archive.unavailable",
+        "The archive cannot answer now.",
+        true,
     )
 });
 

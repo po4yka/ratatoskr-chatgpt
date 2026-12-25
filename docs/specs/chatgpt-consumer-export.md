@@ -38,7 +38,7 @@ An export with more than 10000 entries needs a higher `RATATOSKR__LIMITS__MAX_AR
 
 A record that is no valid JSON, has no `id` or `conversation_id`, or that PostgreSQL refuses is counted in `unreadable_records`, and the next one is read. A damaged file ends there, and the next file is read. A failure of the disk or of the database is no property of the record, and the whole import is tried again.
 
-- The tree comes from `parent` in `mapping`. Every branch is stored. `current_node`, which names the shown branch, is kept with the conversation.
+- The tree comes from `parent` in `mapping`. Every branch is stored. `current_node`, which names the shown branch, is kept with the conversation, and the [read routes](read-routes.md) give it.
 - A node without a message has no row. The messages below it hang from the nearest message above.
 - Messages are stored parent first. Siblings follow their time, then their id.
 - A parent that is not in the conversation, and a cycle, are counted in `unlinked_messages`. The message stays, without a parent.

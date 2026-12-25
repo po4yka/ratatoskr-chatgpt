@@ -156,7 +156,12 @@ pub(crate) fn archive_of(entries: &[(&str, &[u8])]) -> Vec<u8> {
     let mut writer = zip::ZipWriter::new(std::io::Cursor::new(Vec::new()));
     for (name, bytes) in entries {
         writer
-            .start_file(*name, zip::write::SimpleFileOptions::default())
+            // The importer refuses an entry that shrinks too much.
+            .start_file(
+                *name,
+                zip::write::SimpleFileOptions::default()
+                    .compression_method(zip::CompressionMethod::Stored),
+            )
             .expect("a synthetic entry starts");
         writer.write_all(bytes).expect("a synthetic entry writes");
     }
