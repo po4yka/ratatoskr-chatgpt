@@ -47,6 +47,19 @@ The service connects to the shared `ratatoskr` database as its own role `ratatos
 
 ### Deployed configuration
 
+`deploy/systemd/ratatoskr-chatgpt.service` is the unit and `deploy/sysusers.d/ratatoskr-chatgpt.conf` its user. [`docs/specs/deployment.md`](docs/specs/deployment.md) says what must exist before the first start and how to choose the archive account of a Platform user.
+
+CI publishes the binary for the Raspberry Pi as `ghcr.io/po4yka/ratatoskr-chatgpt:sha-<full commit SHA>` for each commit on `main`. Nothing on the host builds it. To check an artifact before you install it:
+
+```bash
+commit=<full commit SHA>
+gh attestation verify "oci://ghcr.io/po4yka/ratatoskr-chatgpt:sha-$commit" \
+  --repo po4yka/ratatoskr-chatgpt --source-digest "$commit" \
+  --signer-workflow po4yka/ratatoskr-workspace/.github/workflows/reusable-release-artifact.yml
+oras pull "ghcr.io/po4yka/ratatoskr-chatgpt:sha-$commit" --output artifact
+(cd artifact && sha256sum --check SHA256SUMS)
+```
+
 `deploy/systemd/chatgpt.conf.example` is the operator example for a host deployment. It sets every key the Platform flow needs, with `CHANGE-ME` for the database password, and `services/chatgpt-archive/tests/boot.rs` (`the_shipped_example_loads`) loads it through the service's own configuration loader. The keys that enable the flow, which is silently dormant without them:
 
 | Variable | Meaning |
