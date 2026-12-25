@@ -15,7 +15,7 @@ Tests: `services/chatgpt-archive/tests/boot.rs`, `crates/chatgpt-archive/tests/r
 
 - A bearer token from `RATATOSKR__RECEIPT__TENANT_TOKENS` names exactly one archive account. It is checked before any byte of the body is read.
 - A missing, malformed or unknown token gets the same `401` `chatgpt.auth.unauthenticated`, so the answer tells nothing about tenants. No row and no object is left.
-- The header `x-ratatoskr-acquisition` is required: `consumer_export`, `edu_export`, `compliance_log`, `manual_capture` or `legacy_import`.
+- The header `x-ratatoskr-acquisition` is required: `consumer_export`, `edu_export`, `compliance_log` or `manual_capture`.
 - `Content-Type` must be a parsable `type/subtype`, and it becomes the media type of the blob.
 - A missing or unknown mode or media type gets `400` `chatgpt.request.invalid`, and nothing is stored.
 - The answer is JSON with `outcome`, `export_id`, `sha256_hex` and `byte_length`: `201` with `stored` for new content, `200` with `duplicate` and the existing export id otherwise.
@@ -24,11 +24,15 @@ Tests: `crates/chatgpt-archive/tests/receipt_auth.rs`, `crates/chatgpt-archive/t
 
 ## `POST /v1/ai-archives/receipt` from Platform
 
-Edge calls this route with claim headers. The contract crate names them: the user, device, correlation and operation ids, and the digest and size of the archive. The checks run in this order.
+Edge calls this route with claim headers. The contract crate names them: the user, device, correlation and operation ids, and the digest and size of the archive.
+
+The device claim is absent when the user sent the archive from a browser session and not from the export agent. It must be a UUID when it is there. The service does not store it, and it never decides whose archive it is: only the user claim does.
+
+The checks run in this order.
 
 | Condition | Answer |
 |---|---|
-| an `Authorization` header is present, or a claim is missing or malformed | `401` `chatgpt.auth.unauthenticated` |
+| an `Authorization` header is present, a claim is malformed, or a claim other than the device is missing | `401` `chatgpt.auth.unauthenticated` |
 | the claims are valid but the user is not in `RATATOSKR__RECEIPT__PLATFORM_ACCOUNTS` | `403` `chatgpt.account.unmapped`, `retryable` false, "This user is not set up for archive import." |
 | `Content-Type` is not the literal `application/zip`; a parameter or another letter case is also refused | `400` `chatgpt.request.invalid` |
 | the received bytes do not have the claimed digest | `400` `chatgpt.request.invalid`, before anything is published |

@@ -108,7 +108,6 @@ pub enum AcquisitionMode {
     EduExport,
     ComplianceLog,
     ManualCapture,
-    LegacyImport,
 }
 ```
 
@@ -120,7 +119,7 @@ For personal ChatGPT accounts the supported workflow is snapshot-based:
 ChatGPT Settings or Privacy Portal
   -> request official export
   -> download ZIP from the provider email
-  -> ratatoskr-export-agent
+  -> ratatoskr-export-agent, or an upload in the web client
   -> immutable BlobStore
   -> ratatoskr-chatgpt importer
 ```

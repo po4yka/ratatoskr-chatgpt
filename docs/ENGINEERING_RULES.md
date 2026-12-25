@@ -9,8 +9,7 @@ change. `docs/ARCHITECTURE.md` describes the target model; this file says what m
 
 ### Acquisition
 
-The modes in `receipt/mod.rs` are `ConsumerExport`, `EduExport`, `ComplianceLog`, `ManualCapture` and
-`LegacyImport`.
+The modes in `receipt/mod.rs` are `ConsumerExport`, `EduExport`, `ComplianceLog` and `ManualCapture`.
 
 - Record the provider account or workspace identity where it is available.
 - Record the requested, received and imported times separately, because they answer different questions.

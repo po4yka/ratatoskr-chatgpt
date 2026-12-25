@@ -154,7 +154,7 @@ async fn method_not_allowed() -> Response {
     crate::fault::refuse(FailureKind::MethodNotAllowed)
 }
 
-/// The trusted, loopback-only receipt Platform calls after device authentication.
+/// The trusted, loopback-only receipt Platform calls after it authenticated the user.
 async fn receive_platform_archive(
     State(state): State<Arc<ReceiptApiState>>,
     headers: axum::http::HeaderMap,
@@ -198,8 +198,8 @@ async fn receive_platform_archive(
     }
 }
 
-/// Reads the Edge-minted claims. A missing or malformed claim set is
-/// [`FailureKind::Unauthenticated`]; a well-formed claim set whose Platform user this
+/// Reads the Edge-minted claims. A missing or malformed claim, except a
+/// missing device, is [`FailureKind::Unauthenticated`]; a well-formed claim set whose Platform user this
 /// deployment does not map is [`FailureKind::AccountUnmapped`] (XR-021 CONTRACTS.md R3-03).
 fn platform_claims(
     state: &ReceiptApiState,
@@ -232,7 +232,10 @@ struct PlatformClaims {
 fn parse_platform_claims(headers: &axum::http::HeaderMap) -> Option<PlatformClaims> {
     let parse = |name: &'static str| headers.get(name)?.to_str().ok();
     let user_id = parse(HEADER_USER_ID)?.parse::<uuid::Uuid>().ok()?;
-    let _device_id = parse(HEADER_DEVICE_ID)?.parse::<uuid::Uuid>().ok()?;
+    // A browser session has no device. The claim never decides whose archive it is.
+    if headers.contains_key(HEADER_DEVICE_ID) {
+        parse(HEADER_DEVICE_ID)?.parse::<uuid::Uuid>().ok()?;
+    }
     let correlation = parse(HEADER_CORRELATION_ID)?;
     let operation_id = parse(HEADER_OPERATION_ID)?.parse::<uuid::Uuid>().ok()?;
     let sha256 = parse(HEADER_ARCHIVE_SHA256)?;

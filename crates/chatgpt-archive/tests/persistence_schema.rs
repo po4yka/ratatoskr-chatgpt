@@ -222,6 +222,43 @@ fn digest(hex_prefix: char) -> String {
     hex
 }
 
+/// The database knows exactly the acquisition modes of the service.
+#[tokio::test]
+async fn an_unknown_acquisition_mode_is_refused() -> Result<(), Box<dyn std::error::Error>> {
+    use ratatoskr_chatgpt_archive::receipt::AcquisitionMode;
+
+    let Some(url) = test_url() else {
+        eprintln!("skipping: CHATGPT_TEST_DATABASE_URL is not set");
+        return Ok(());
+    };
+    let database = connected_database(&url).await?;
+    database.apply_schema().await?;
+    let account = insert_account(&database, &format!("modes-{}", Uuid::now_v7())).await?;
+    for (mode, known) in [
+        ("consumer_export", true),
+        ("edu_export", true),
+        ("compliance_log", true),
+        ("manual_capture", true),
+        ("legacy_import", false),
+    ] {
+        let export = Uuid::now_v7();
+        insert_export(&database, export, Some(account), &digest('d')).await?;
+        let stored =
+            sqlx::query("UPDATE chatgpt_archive.exports SET acquisition_mode = $2 WHERE id = $1")
+                .bind(export)
+                .bind(mode)
+                .execute(database.pool())
+                .await;
+        assert_eq!(stored.is_ok(), known, "{mode} in the database");
+        assert_eq!(
+            AcquisitionMode::parse(mode).is_some(),
+            known,
+            "{mode} in the service"
+        );
+    }
+    Ok(())
+}
+
 /// Digest uniqueness is per tenant: two accounts may hold equal digests, one
 /// account cannot hold the same digest twice.
 #[tokio::test]

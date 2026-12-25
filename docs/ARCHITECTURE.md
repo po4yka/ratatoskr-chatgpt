@@ -130,20 +130,19 @@ ConsumerExport
 WorkspaceExport
 ComplianceLog
 ManualConversationCapture
-LegacyImport
 ```
 
 Each record retains acquisition mode and source snapshot. Normalized objects can combine observations from multiple acquisitions without losing provenance.
 
 ### 5.1. Consumer export
 
-For personal accounts, the supported path is a user-requested official archive downloaded and delivered through Export Agent or an explicit upload.
+For personal accounts, the supported path is a user-requested official archive downloaded and delivered through Export Agent or an upload in the web client.
 
 ```text
 request export in ChatGPT
 -> download archive
--> place in Ratatoskr Inbox or upload
--> Export Agent hashes and sends archive
+-> place in Ratatoskr Inbox, or upload in the web client
+-> Export Agent or Platform hashes and sends archive
 -> ChatGPT service stores and imports snapshot
 ```
 
@@ -737,7 +736,7 @@ Only synthetic or explicitly sanitized private fixtures are used. Real personal 
 
 ### Planned workspace end-to-end
 
-- Export Agent upload and operation progress;
+- Export Agent or browser upload and operation progress;
 - raw-first import and completeness report;
 - project/conversation viewer;
 - Knowledge indexing and search;
@@ -765,25 +764,11 @@ Dependencies:
 - NATS JetStream;
 - BlobStore;
 - optional compliance secret/API access;
-- Platform registered-device upload flow.
+- Platform upload flow for registered devices and browser sessions.
 
 No browser, ChatGPT session cookie, OpenAI inference credential, or direct Knowledge database access is required.
 
-## 29. Migration architecture
-
-Legacy ChatGPT captures/imports are migrated with `LegacyImport` provenance.
-
-1. Preserve original files and metadata.
-2. Store raw legacy artifacts in BlobStore.
-3. Map known conversations/messages without inventing project relationships.
-4. Preserve unknown structures.
-5. Import first official export snapshot.
-6. Reconcile stable provider IDs and content hashes.
-7. Build completeness report.
-8. Index normalized records through Knowledge.
-9. Keep legacy and official acquisition evidence separately traceable.
-
-## 30. Architectural invariants
+## 29. Architectural invariants
 
 1. The service archives ChatGPT product data, not OpenAI API conversation state.
 2. Official exports are stored immutably before parsing.
@@ -802,7 +787,7 @@ Legacy ChatGPT captures/imports are migrated with `LegacyImport` provenance.
 15. Delivery is at-least-once and handlers are idempotent.
 16. Portable exports are readable backups, not claimed provider imports.
 
-## 31. Evolution
+## 30. Evolution
 
 Initial milestones:
 

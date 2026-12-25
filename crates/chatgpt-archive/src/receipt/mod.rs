@@ -42,8 +42,6 @@ pub enum AcquisitionMode {
     ComplianceLog,
     /// A manually captured conversation; partial by definition.
     ManualCapture,
-    /// Data brought in from a previous system.
-    LegacyImport,
 }
 
 impl AcquisitionMode {
@@ -55,7 +53,6 @@ impl AcquisitionMode {
             Self::EduExport => "edu_export",
             Self::ComplianceLog => "compliance_log",
             Self::ManualCapture => "manual_capture",
-            Self::LegacyImport => "legacy_import",
         }
     }
 
@@ -67,7 +64,6 @@ impl AcquisitionMode {
             "edu_export" => Self::EduExport,
             "compliance_log" => Self::ComplianceLog,
             "manual_capture" => Self::ManualCapture,
-            "legacy_import" => Self::LegacyImport,
             _ => return None,
         };
         Some(mode)

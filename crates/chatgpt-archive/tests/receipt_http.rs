@@ -335,52 +335,7 @@ async fn receipt_route_rejects_a_non_post_method_with_an_error_envelope() {
 #[tokio::test]
 async fn platform_archive_receipt_route_is_available() {
     let fixture = fixture(u64::MAX);
-    let total: u64 = GOOD_BODY.iter().map(|chunk| chunk.len() as u64).sum();
-    let mut request = request_at(
-        "/v1/ai-archives/receipt",
-        "POST",
-        None,
-        None,
-        Some("application/zip"),
-        Some(total),
-        byte_stream(GOOD_BODY.to_vec()),
-    );
-    request.headers_mut().insert(
-        "x-ratatoskr-user-id",
-        "00000000-0000-0000-0000-000000000011"
-            .parse()
-            .expect("user header"),
-    );
-    request.headers_mut().insert(
-        "x-ratatoskr-device-id",
-        "00000000-0000-0000-0000-000000000012"
-            .parse()
-            .expect("device header"),
-    );
-    request.headers_mut().insert(
-        "x-correlation-id",
-        "correlation:00000000-0000-0000-0000-000000000013"
-            .parse()
-            .expect("correlation header"),
-    );
-    request.headers_mut().insert(
-        "x-ratatoskr-operation-id",
-        "00000000-0000-0000-0000-000000000014"
-            .parse()
-            .expect("operation header"),
-    );
-    request.headers_mut().insert(
-        "x-ratatoskr-archive-sha256",
-        "1d99fb3667bdf788ccfcc99afe73c8ee02480e5aa3afecf3403c85eec47b84db"
-            .parse()
-            .expect("digest header"),
-    );
-    request.headers_mut().insert(
-        "x-ratatoskr-archive-byte-size",
-        total.to_string().parse().expect("size header"),
-    );
-    let (status, _) = send(&fixture.app, request).await;
-
+    let (status, _) = send(&fixture.app, platform_request(Some("application/zip"))).await;
     assert_eq!(status, StatusCode::ACCEPTED);
 }
 
@@ -546,19 +501,21 @@ async fn missing_acquisition_or_media_type_answer_400() {
     .await;
     assert_eq!(status, StatusCode::BAD_REQUEST, "missing media type");
 
-    let (status, _) = send(
-        &fixture.app,
-        request(
-            "POST",
-            Some("Bearer tok-alpha"),
-            Some("not_a_mode"),
-            Some("application/zip"),
-            Some(12),
-            byte_stream(GOOD_BODY.to_vec()),
-        ),
-    )
-    .await;
-    assert_eq!(status, StatusCode::BAD_REQUEST, "unknown acquisition value");
+    for mode in ["not_a_mode", "legacy_import"] {
+        let (status, _) = send(
+            &fixture.app,
+            request(
+                "POST",
+                Some("Bearer tok-alpha"),
+                Some(mode),
+                Some("application/zip"),
+                Some(12),
+                byte_stream(GOOD_BODY.to_vec()),
+            ),
+        )
+        .await;
+        assert_eq!(status, StatusCode::BAD_REQUEST, "unknown value {mode}");
+    }
 }
 
 /// The Platform user the fixture maps to an account.
@@ -701,6 +658,29 @@ async fn malformed_claims_stay_unauthenticated() {
         )
         .await;
         assert_eq!(status, StatusCode::UNAUTHORIZED, "user claim {user:?}");
+        assert_eq!(json["code"], "chatgpt.auth.unauthenticated");
+    }
+}
+
+/// A browser session of the user has no device. The claim is only checked for its form, and the user
+/// alone decides whose archive it is.
+#[tokio::test]
+async fn the_device_claim_can_be_absent_but_not_malformed() {
+    const DEVICE: &str = "x-ratatoskr-device-id";
+    let fixture = fixture(u64::MAX);
+    let mut request = platform_request(Some("application/zip"));
+    request.headers_mut().remove(DEVICE);
+    let (status, _) = send(&fixture.app, request).await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    let exports = fixture.repository.exports_snapshot();
+    assert_eq!(exports.len(), 1, "the archive is stored");
+
+    for device in [&b"not-a-uuid"[..], b"", b"\xff"] {
+        let mut request = platform_request(Some("application/zip"));
+        let value = axum::http::HeaderValue::from_bytes(device).expect("device header");
+        request.headers_mut().insert(DEVICE, value);
+        let (status, json) = send(&fixture.app, request).await;
+        assert_eq!(status, StatusCode::UNAUTHORIZED, "device claim {device:?}");
         assert_eq!(json["code"], "chatgpt.auth.unauthenticated");
     }
 }

@@ -43,7 +43,7 @@ CREATE TABLE IF NOT EXISTS chatgpt_archive.exports (
     id                UUID PRIMARY KEY,
     ai_archive_id     UUID NOT NULL,
     account_id        UUID NOT NULL REFERENCES chatgpt_archive.accounts (id),
-    acquisition_mode  TEXT NOT NULL CHECK (acquisition_mode IN ('consumer_export', 'edu_export', 'compliance_log', 'manual_capture', 'legacy_import')),
+    acquisition_mode  TEXT NOT NULL CHECK (acquisition_mode IN ('consumer_export', 'edu_export', 'compliance_log', 'manual_capture')),
     blob_ref          JSONB NOT NULL,
     sha256_hex        CHAR(64) NOT NULL,
     byte_length       BIGINT NOT NULL CHECK (byte_length >= 0),
