@@ -6,6 +6,7 @@ mod gate;
 mod model;
 mod restore;
 mod rows;
+pub(crate) use rows::blob_is_referenced;
 pub(crate) mod service;
 
 pub use gate::EraseGate;

@@ -20,6 +20,7 @@
 //!
 //! The invariant: no committed row references a missing blob.
 
+use std::collections::BTreeMap;
 use std::path::Path;
 
 use bytes::Bytes;
@@ -29,6 +30,8 @@ use sqlx::{Postgres, Transaction};
 use tokio::io::AsyncReadExt as _;
 
 use crate::BlobStore;
+use crate::privacy_deletion::blob_is_referenced;
+use crate::reparse::ReparseError;
 
 /// Read size when re-storing staged bytes, matching the receipt's own staging reads.
 const RESTORE_CHUNK_BYTES: usize = 64 * 1024;
@@ -75,6 +78,41 @@ pub(crate) async fn close_erasure_gate(
     sqlx::query("SELECT pg_advisory_xact_lock(hashtextextended('blob-erasure', 0))")
         .execute(&mut **transaction)
         .await?;
+    Ok(())
+}
+
+/// How many digests one transaction of [`erase_unreferenced`] locks.
+const ERASE_BATCH: usize = 100;
+
+/// Erases each of `blobs` that no row names: the bytes of an import that was stopped.
+///
+/// # Errors
+///
+/// Returns [`ReparseError`] when a lock or the store fails. A repeated call is safe.
+pub(crate) async fn erase_unreferenced(
+    pool: &sqlx::PgPool,
+    store: &BlobStore,
+    blobs: &[BlobRef],
+) -> Result<(), ReparseError> {
+    let by_digest: BTreeMap<&str, &BlobRef> = blobs
+        .iter()
+        .map(|blob| (blob.digest.hex.as_str(), blob))
+        .collect();
+    let by_digest: Vec<(&str, &BlobRef)> = by_digest.into_iter().collect();
+    for batch in by_digest.chunks(ERASE_BATCH) {
+        let mut transaction = pool.begin().await?;
+        close_erasure_gate(&mut transaction).await?;
+        for (digest, _) in batch {
+            blob_lock(&mut transaction, digest).await?;
+        }
+        for (_, blob) in batch {
+            let encoded = serde_json::to_value(blob)?;
+            if !blob_is_referenced(&mut transaction, &encoded).await? {
+                store.erase(blob).await?;
+            }
+        }
+        transaction.commit().await?;
+    }
     Ok(())
 }
 

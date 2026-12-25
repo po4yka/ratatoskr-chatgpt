@@ -58,7 +58,7 @@ A provider download is hostile input too, because the user's files are inside it
 
 `ImportState` in `receipt/state.rs` and the CHECK in `schema.sql` hold the states: `received`, `hashed`,
 `stored`, `inspected`, `parsed`, `reconciled`, and the terminal states `completed`, `partial`, `failed`,
-`duplicate` and `quarantined`. Change both together.
+`duplicate`, `quarantined` and `cancelled`. Change both together.
 
 - A retry resumes from safe evidence or restarts a documented phase.
 - Completion needs the relationship and asset checks, not only a successful JSON parse.

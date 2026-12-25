@@ -36,7 +36,8 @@ use ratatoskr_chatgpt_archive::receipt::http::{ReceiptApiState, router as receip
 use ratatoskr_chatgpt_archive::receipt::pg::PostgresReceiptRepository;
 use ratatoskr_chatgpt_archive::reparse::ReparseError;
 use ratatoskr_chatgpt_archive::{
-    ArchiveReceiver, BlobStore, InitialImportWorker, ParserId, ParserRegistry, init_telemetry,
+    ArchiveReceiver, BlobStore, InitialImportWorker, OwnerResolver, ParserId, ParserRegistry,
+    init_telemetry,
 };
 use tokio_util::sync::CancellationToken;
 use uuid::Uuid;
@@ -654,6 +655,7 @@ fn event_bus(config: &Config, database: &Database) -> Option<EventBus> {
         relay: ArchiveEventOutbox::new(database.pool().clone())
             .with_tombstone_resend(config.tombstone),
         pool: database.pool().clone(),
+        owners: OwnerResolver::new(config.receipt.platform_accounts.clone()),
     })
 }
 

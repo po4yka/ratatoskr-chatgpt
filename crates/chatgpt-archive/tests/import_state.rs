@@ -79,6 +79,7 @@ fn terminal_states_accept_no_transition() {
         ImportState::Failed,
         ImportState::Duplicate,
         ImportState::Quarantined,
+        ImportState::Cancelled,
     ] {
         let error = terminal
             .clone()
@@ -94,6 +95,27 @@ fn terminal_states_accept_no_transition() {
             .advance(ImportState::Failed)
             .expect_err("a terminal run cannot be re-classified");
         assert!(matches!(error, TransitionError::AlreadyTerminal { .. }));
+    }
+}
+
+#[test]
+fn cancelled_is_entered_only_after_the_raw_archive_is_stored() {
+    for stage in [
+        ImportState::Stored,
+        ImportState::Inspected,
+        ImportState::Parsed,
+        ImportState::Reconciled,
+    ] {
+        assert_eq!(
+            stage.advance(ImportState::Cancelled),
+            Ok(ImportState::Cancelled)
+        );
+    }
+    for stage in [ImportState::Received, ImportState::Hashed] {
+        let error = stage
+            .advance(ImportState::Cancelled)
+            .expect_err("the receipt is not an import yet");
+        assert!(matches!(error, TransitionError::IllegalJump { .. }));
     }
 }
 
@@ -124,6 +146,7 @@ fn states_spell_exactly_the_declared_set() {
         ("failed", ImportState::Failed),
         ("duplicate", ImportState::Duplicate),
         ("quarantined", ImportState::Quarantined),
+        ("cancelled", ImportState::Cancelled),
     ];
     for (spelling, state) in declared {
         assert_eq!(state.as_str(), spelling);

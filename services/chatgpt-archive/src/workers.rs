@@ -1,5 +1,6 @@
 //! The supervised tasks of the process: the probes of the database and of the blob store, the
-//! import worker, the relay of the outbox and the consumer of the deletion acknowledgements.
+//! import worker, the relay of the outbox and the consumers of the deletion acknowledgements and of the
+//! cancels.
 //!
 //! `ratatoskr-service-runtime` restarts a task that stops and withdraws readiness meanwhile. The
 //! relay is the one of this service, because an erasure needs the stream sequence of every
@@ -10,8 +11,11 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ratatoskr_chatgpt_archive::deletion_ack::consumer::{self, AckHandler};
+use ratatoskr_chatgpt_archive::operation_cancel::{self, CancelHandler};
 use ratatoskr_chatgpt_archive::receipt::ArchiveEventOutbox;
-use ratatoskr_chatgpt_archive::{BlobStore, Database, InitialImportWorker, event_bus};
+use ratatoskr_chatgpt_archive::{
+    BlobStore, Database, InitialImportWorker, OwnerResolver, event_bus,
+};
 use ratatoskr_service_runtime::{
     Attempt, BoxError, Component, DrainError, Readiness, Supervisor, connect_when_up,
 };
@@ -39,6 +43,8 @@ pub(crate) struct EventBus {
     pub(crate) relay: ArchiveEventOutbox,
     /// The database that holds the inbox.
     pub(crate) pool: PgPool,
+    /// The Platform user of each archive account.
+    pub(crate) owners: OwnerResolver,
 }
 
 /// What the tasks work with. A part that is not configured has no task and no readiness check.
@@ -92,9 +98,15 @@ async fn spawn_consumers(
     let Some(client) = connect_when_up(&connection, shutdown, connect).await else {
         return;
     };
-    match event_bus::processor(&bus.pool, consumer::DURABLE, AckHandler) {
-        Ok(acks) => tasks.spawn_consumer(client, consumer::specification(), acks),
-        Err(error) => {
+    let acks = event_bus::processor(&bus.pool, consumer::DURABLE, AckHandler);
+    let cancels = CancelHandler::new(bus.owners.clone());
+    let cancels = event_bus::processor(&bus.pool, operation_cancel::DURABLE, cancels);
+    match (acks, cancels) {
+        (Ok(acks), Ok(cancels)) => {
+            tasks.spawn_consumer(client.clone(), consumer::specification(), acks);
+            tasks.spawn_consumer(client, operation_cancel::specification(), cancels);
+        }
+        (Err(error), _) | (_, Err(error)) => {
             connection.down("invalid_schema_name");
             tracing::error!(%error, "the consumers cannot start");
         }

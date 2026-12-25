@@ -53,7 +53,7 @@ CREATE TABLE IF NOT EXISTS chatgpt_archive.import_runs (
     parser_name     TEXT,
     parser_version  TEXT,
     schema_id       TEXT,
-    state           TEXT NOT NULL CHECK (state IN ('received', 'hashed', 'stored', 'inspected', 'parsed', 'reconciled', 'completed', 'partial', 'failed', 'duplicate', 'quarantined')),
+    state           TEXT NOT NULL CHECK (state IN ('received', 'hashed', 'stored', 'inspected', 'parsed', 'reconciled', 'completed', 'partial', 'failed', 'duplicate', 'quarantined', 'cancelled')),
     correlation_id  UUID,
     sha256_hex      CHAR(64),
     byte_length     BIGINT CHECK (byte_length IS NULL OR byte_length >= 0),
@@ -74,6 +74,14 @@ CREATE TABLE IF NOT EXISTS chatgpt_archive.platform_operation_imports (
     export_id         UUID NOT NULL REFERENCES chatgpt_archive.exports (id),
     created_at        TIMESTAMPTZ NOT NULL DEFAULT now(),
     reported_at       TIMESTAMPTZ
+);
+
+-- Cancels of Platform that are not applied yet. Platform sends every cancel to every service, so an
+-- operation can be unknown here for good: there is no foreign key, and such a row goes after a day.
+CREATE TABLE IF NOT EXISTS chatgpt_archive.operation_cancels (
+    operation_id UUID PRIMARY KEY,
+    tenant_ref   TEXT NOT NULL,
+    requested_at TIMESTAMPTZ NOT NULL DEFAULT now()
 );
 
 -- Projects observed in exports; components arrive as later columns/tables, in place.

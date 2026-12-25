@@ -22,48 +22,56 @@ type Tx<'a> = Transaction<'a, Postgres>;
 /// must have one reference, whatever two exports say about it.
 const FILE_MEDIA_TYPE: &str = "application/octet-stream";
 
-/// Stores every item of `stream` and returns what was lost. The caller holds the tenant lock and
-/// the erasure gate, and commits.
-pub(crate) async fn store_export(
+/// What the import of an export has stored so far.
+#[derive(Debug, Default)]
+pub(crate) struct Stored {
+    /// What was lost.
+    pub(crate) findings: Findings,
+    /// The files whose bytes are in the store.
+    pub(crate) blobs: Vec<BlobRef>,
+}
+
+/// Stores the next item of `stream`, or returns `false` at the end of the export. The caller holds
+/// the tenant lock and the erasure gate, and commits.
+pub(crate) async fn store_next(
     tx: &mut Tx<'_>,
     blobs: &BlobStore,
     scope: &ExportScope<'_>,
     stream: &mut ExportStream,
-) -> Result<Findings, ReparseError> {
-    let mut findings = Findings::default();
-    while let Some(item) = stream.next().await? {
-        match item {
-            Item::Findings(found) => findings.add(&found),
-            Item::File(file) => {
-                store_file(tx, blobs, scope, stream, &file, &mut findings).await?;
+    stored: &mut Stored,
+) -> Result<bool, ReparseError> {
+    match stream.next().await? {
+        None => return Ok(false),
+        Some(Item::Findings(found)) => stored.findings.add(&found),
+        Some(Item::File(file)) => {
+            store_file(tx, blobs, scope, stream, &file, stored).await?;
+        }
+        Some(Item::Conversation(exported)) => {
+            let ExportedConversation {
+                conversation,
+                files,
+                findings,
+            } = *exported;
+            let parsed = ParsedConversations {
+                schema_id: SCHEMA_ID.to_owned(),
+                parser: scope.parser.clone(),
+                conversations: vec![conversation],
+                projects: Vec::new(),
+                canvas_documents: Vec::new(),
+                assets: Vec::new(),
+                raw_records: Vec::new(),
+            };
+            let mut savepoint = tx.begin().await?;
+            let kept = persist_records(&mut savepoint, scope, &parsed).await;
+            if settle(savepoint, kept, &mut stored.findings).await? {
+                stored.findings.add(&findings);
             }
-            Item::Conversation(exported) => {
-                let ExportedConversation {
-                    conversation,
-                    files,
-                    findings: found,
-                } = *exported;
-                let parsed = ParsedConversations {
-                    schema_id: SCHEMA_ID.to_owned(),
-                    parser: scope.parser.clone(),
-                    conversations: vec![conversation],
-                    projects: Vec::new(),
-                    canvas_documents: Vec::new(),
-                    assets: Vec::new(),
-                    raw_records: Vec::new(),
-                };
-                let mut savepoint = tx.begin().await?;
-                let stored = persist_records(&mut savepoint, scope, &parsed).await;
-                if settle(savepoint, stored, &mut findings).await? {
-                    findings.add(&found);
-                }
-                for file in &files {
-                    store_file(tx, blobs, scope, stream, file, &mut findings).await?;
-                }
+            for file in &files {
+                store_file(tx, blobs, scope, stream, file, stored).await?;
             }
         }
     }
-    Ok(findings)
+    Ok(true)
 }
 
 /// Keeps or drops one record. `false` when the database refused its content.
@@ -110,14 +118,18 @@ async fn store_file(
     scope: &ExportScope<'_>,
     stream: &mut ExportStream,
     file: &FileReference,
-    findings: &mut Findings,
+    stored: &mut Stored,
 ) -> Result<(), ReparseError> {
+    let findings = &mut stored.findings;
     let blob = match file.bytes {
         FileBytes::Present => match blobs
             .store(FILE_MEDIA_TYPE, stream.file(&file.id).await?)
             .await
         {
-            Ok(blob) => Some(blob),
+            Ok(blob) => {
+                stored.blobs.push(blob.clone());
+                Some(blob)
+            }
             Err(BlobStoreError::Stream(error)) if is_damaged_entry(&error) => {
                 findings.unreadable_files = findings.unreadable_files.saturating_add(1);
                 None
@@ -134,8 +146,8 @@ async fn store_file(
         }
     };
     let mut savepoint = tx.begin().await?;
-    let stored = persist_file(&mut savepoint, scope, file, blob.as_ref()).await;
-    settle(savepoint, stored, findings).await?;
+    let kept = persist_file(&mut savepoint, scope, file, blob.as_ref()).await;
+    settle(savepoint, kept, findings).await?;
     Ok(())
 }
 
