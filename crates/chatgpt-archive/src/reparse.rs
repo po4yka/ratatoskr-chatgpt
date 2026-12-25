@@ -118,6 +118,8 @@ struct Observed {
     digest: Option<String>,
     /// Whether this transaction read it.
     read_now: bool,
+    /// Whether it is a conversation with a message that this transaction did not read.
+    omits: bool,
 }
 
 /// What an export presented, by kind and local id.
@@ -505,16 +507,22 @@ async fn still_recorded(tx: &mut Tx<'_>, selected: &Selected) -> Result<bool, sq
 /// What the export presented until now, except the messages, whose digest is part of that of their
 /// conversation.
 async fn observations(tx: &mut Tx<'_>, export_id: Uuid) -> Result<Observations, sqlx::Error> {
-    let rows: Vec<(String, Uuid, String, Option<String>, bool)> = sqlx::query_as(
+    let rows: Vec<(String, Uuid, String, Option<String>, bool, bool)> = sqlx::query_as(
         "SELECT o.entity_kind, o.entity_id, s.external_id,
                 CASE WHEN s.row_digest IS NULL THEN o.content_digest
                      ELSE s.row_digest || COALESCE(o.content_digest, '') END,
-                o.observed_at = now()
+                o.observed_at = now(),
+                o.entity_kind = 'conversation' AND EXISTS (
+                  SELECT 1 FROM chatgpt_archive.messages m
+                  JOIN chatgpt_archive.export_entity_observations s
+                    ON s.export_id = $1 AND s.entity_kind = 'message' AND s.entity_id = m.id
+                  WHERE m.conversation_id = o.entity_id AND s.observed_at < now())
          FROM chatgpt_archive.export_entity_observations o
          JOIN (SELECT 'project' AS kind, id, external_id, NULL AS row_digest
                FROM chatgpt_archive.projects
                UNION ALL
-               SELECT 'conversation', id, external_id, NULL FROM chatgpt_archive.conversations
+               SELECT 'conversation', id, external_id, project_id::text
+               FROM chatgpt_archive.conversations
                UNION ALL
                SELECT 'asset', id, external_id,
                       md5(jsonb_build_array(asset_kind, provider_name, media_type, byte_length,
@@ -528,11 +536,12 @@ async fn observations(tx: &mut Tx<'_>, export_id: Uuid) -> Result<Observations, 
     .await?;
     Ok(rows
         .into_iter()
-        .map(|(kind, id, external_id, digest, read_now)| {
+        .map(|(kind, id, external_id, digest, read_now, omits)| {
             let observed = Observed {
                 external_id,
                 digest,
                 read_now,
+                omits,
             };
             ((kind, id), observed)
         })
@@ -554,7 +563,7 @@ fn compare(selected: &Selected, before: &Observations, after: &Observations) -> 
             Some(_) => ReparseChangeKind::Changed,
         };
         let subject_kind = subject.0.clone();
-        if kind == ReparseChangeKind::ProposedRemoval {
+        if kind == ReparseChangeKind::ProposedRemoval || now.omits {
             warnings.push(ReparseWarning {
                 code: "coverage_omission".to_owned(),
                 subject_id: Some(now.external_id.clone()),

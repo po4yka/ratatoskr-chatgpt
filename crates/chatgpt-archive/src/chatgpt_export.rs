@@ -11,7 +11,7 @@ mod container;
 mod content;
 mod conversation;
 mod escapes;
-mod files;
+pub(crate) mod files;
 mod findings;
 pub(crate) mod reader;
 mod records;

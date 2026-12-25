@@ -1,25 +1,25 @@
-//! Puts the records a deletion keeps back to what the retained exports hold (XR-021
+//! Puts records back to what the retained exports hold (XR-021
 //! CONTRACTS.md R3-06 and S07).
 //!
 //! A project or conversation is one shared row that carries the current content, and a
 //! conversation's content parts are an append-only history that no export owns. Deleting the
 //! export that wrote some of that content must not leave the content behind in the row, the
 //! history, the snapshots or the fact announced for the survivor. Each export names the digest
-//! of the version it presented, so a record is stale exactly when some version it keeps is named
-//! by no retained export. It is then rebuilt from the versions retained exports name, oldest
+//! of the version it presented, so a record is stale when a version or a revision that it keeps is
+//! named by no retained export. It is then rebuilt from the versions retained exports name, oldest
 //! export first and with the rules of the import, so it ends as an import of these exports would
-//! leave it.
+//! leave it. A reparse uses the same functions when another export wins than the one it read.
 
-use std::collections::HashSet;
+use std::collections::{BTreeMap, HashSet};
 
 use sqlx::{Postgres, Transaction};
 use uuid::Uuid;
 
-use super::service::PrivacyDeletionError;
 use crate::ParserId;
+use crate::chatgpt_export::files::named;
 use crate::conversation_messages::persist_messages;
 use crate::entity_versions::{
-    CONVERSATION, ConversationVersion, PROJECT, ProjectVersion, append_revision, has_revision,
+    ConversationVersion, PROJECT, ProjectVersion, VersionError, append_revision, has_revision,
     is_older, set_conversation_digest,
 };
 use crate::normalized_persist::{persist_header, storable_epoch};
@@ -27,15 +27,37 @@ use crate::normalized_persist::{persist_header, storable_epoch};
 type Tx<'a> = Transaction<'a, Postgres>;
 
 /// One version a retained export presented: the export, the digest and the stored snapshot.
-type Held = (Uuid, String, serde_json::Value);
+pub(crate) type Held = (Uuid, String, serde_json::Value);
+
+/// The conversations whose history has content of `exports` that no other export presents now: an
+/// archive can hold a record twice, and an earlier parser can have read another content. It must
+/// run BEFORE the rows of `exports` are removed.
+pub(crate) async fn conversations_with_history_of(
+    transaction: &mut Tx<'_>,
+    exports: &[Uuid],
+) -> Result<Vec<Uuid>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT DISTINCT r.entity_id FROM chatgpt_archive.revisions r
+         WHERE r.entity_table = 'conversations' AND r.observed_in = ANY($1)
+           AND NOT EXISTS (SELECT 1 FROM chatgpt_archive.export_entity_observations o
+                           WHERE o.entity_kind = 'conversation' AND o.entity_id = r.entity_id
+                             AND o.content_digest = r.payload ->> 'digest'
+                             AND NOT (o.export_id = ANY($1)))",
+    )
+    .bind(exports)
+    .fetch_all(&mut **transaction)
+    .await
+}
 
 /// Restores every project and conversation of the tenant that keeps content no retained export
 /// holds, and drops the versions of records that no longer exist. It runs in the row-removal
-/// transaction after the scope's rows and observations are gone.
-pub(super) async fn restore_retained_versions(
+/// transaction after the scope's rows and observations are gone. `with_history` comes from
+/// [`conversations_with_history_of`]. Returns the conversations that were written again.
+pub(crate) async fn restore_retained_versions(
     transaction: &mut Tx<'_>,
     tenant_id: Uuid,
-) -> Result<(), PrivacyDeletionError> {
+    with_history: &[Uuid],
+) -> Result<Vec<Uuid>, VersionError> {
     sqlx::query(
         "DELETE FROM chatgpt_archive.entity_versions v
          WHERE NOT EXISTS (SELECT 1 FROM chatgpt_archive.projects p
@@ -54,20 +76,26 @@ pub(super) async fn restore_retained_versions(
            AND (v.entity_id IN (SELECT id FROM chatgpt_archive.projects WHERE account_id = $1)
                 OR v.entity_id IN (SELECT id FROM chatgpt_archive.conversations
                                    WHERE account_id = $1))
-         ORDER BY v.entity_kind, v.entity_id",
+         UNION
+         SELECT 'conversation', id FROM chatgpt_archive.conversations
+         WHERE account_id = $1 AND id = ANY($2)
+         ORDER BY 1, 2",
     )
     .bind(tenant_id)
+    .bind(with_history)
     .fetch_all(&mut **transaction)
     .await?;
+    let mut rebuilt = Vec::new();
     for (kind, id) in stale {
         let held = retained_versions(transaction, &kind, id).await?;
         // A record no retained export observes keeps whatever it holds: the scope removes it,
         // or it was never observed by an export at all.
         if let Some(newest) = held.last() {
-            match kind.as_str() {
-                PROJECT => restore_project(transaction, id, newest).await?,
-                CONVERSATION => restore_conversation(transaction, tenant_id, id, &held).await?,
-                _ => return Err(PrivacyDeletionError::InvalidInventory),
+            if kind == PROJECT {
+                restore_project(transaction, id, newest).await?;
+            } else {
+                restore_conversation(transaction, tenant_id, id, &held).await?;
+                rebuilt.push(id);
             }
         }
         sqlx::query(
@@ -82,12 +110,56 @@ pub(super) async fn restore_retained_versions(
         .execute(&mut **transaction)
         .await?;
     }
+    Ok(rebuilt)
+}
+
+/// Writes the names of the files again that `files` lists: only a conversation that stays names a
+/// file. The one that the provider changed last decides, as in an import.
+pub(crate) async fn restore_file_names(
+    transaction: &mut Tx<'_>,
+    tenant_id: Uuid,
+    files: &[Uuid],
+) -> Result<(), sqlx::Error> {
+    if files.is_empty() {
+        return Ok(());
+    }
+    let messages: Vec<serde_json::Value> = sqlx::query_scalar(
+        "SELECT m.provider_metadata -> 'attachments' FROM chatgpt_archive.messages m
+         JOIN chatgpt_archive.conversations c ON c.id = m.conversation_id
+         WHERE c.account_id = $1 AND m.provider_metadata ? 'attachments'
+         ORDER BY c.provider_updated_at DESC NULLS LAST, c.id, m.source_ordinal, m.id",
+    )
+    .bind(tenant_id)
+    .fetch_all(&mut **transaction)
+    .await?;
+    let mut names: BTreeMap<&str, (Option<&str>, Option<&str>)> = BTreeMap::new();
+    for attachment in messages.iter().flat_map(named) {
+        let (name, media_type) = names.entry(attachment.id).or_default();
+        *name = name.or(attachment.name);
+        *media_type = media_type.or(attachment.media_type);
+    }
+    let (ids, values): (Vec<&str>, Vec<_>) = names.into_iter().unzip();
+    let (names, media_types): (Vec<_>, Vec<_>) = values.into_iter().unzip();
+    sqlx::query(
+        "UPDATE chatgpt_archive.assets a
+         SET provider_name = n.name, media_type = n.media_type
+         FROM chatgpt_archive.assets f
+         LEFT JOIN unnest($2::text[], $3::text[], $4::text[]) AS n (external_id, name, media_type)
+           ON n.external_id = f.external_id
+         WHERE a.id = f.id AND f.id = ANY($1)",
+    )
+    .bind(files)
+    .bind(ids)
+    .bind(names)
+    .bind(media_types)
+    .execute(&mut **transaction)
+    .await?;
     Ok(())
 }
 
 /// The versions retained exports presented of one record, oldest export first (by `received_at`,
 /// then export id).
-async fn retained_versions(
+pub(crate) async fn retained_versions(
     transaction: &mut Tx<'_>,
     kind: &str,
     id: Uuid,
@@ -109,11 +181,11 @@ async fn retained_versions(
 }
 
 /// A project holds one state, so it takes the newest retained version.
-async fn restore_project(
+pub(crate) async fn restore_project(
     transaction: &mut Tx<'_>,
     id: Uuid,
     (_, digest, snapshot): &Held,
-) -> Result<(), PrivacyDeletionError> {
+) -> Result<(), VersionError> {
     let version: ProjectVersion = serde_json::from_value(snapshot.clone())?;
     sqlx::query(
         "UPDATE chatgpt_archive.projects
@@ -143,12 +215,12 @@ struct Shown<'a> {
 /// A conversation's content parts are a history, so they are written again from the retained
 /// versions in the order the exports arrived, with the rule of the import: a version that the
 /// provider changed before the shown one adds only the messages that are missing.
-async fn restore_conversation(
+pub(crate) async fn restore_conversation(
     transaction: &mut Tx<'_>,
     tenant_id: Uuid,
     id: Uuid,
     held: &[Held],
-) -> Result<(), PrivacyDeletionError> {
+) -> Result<(), VersionError> {
     sqlx::query(
         "DELETE FROM chatgpt_archive.content_parts
          WHERE message_id IN (SELECT id FROM chatgpt_archive.messages WHERE conversation_id = $1)",
@@ -202,7 +274,7 @@ async fn restore_header(
     tenant_id: Uuid,
     id: Uuid,
     shown: &Shown<'_>,
-) -> Result<(), PrivacyDeletionError> {
+) -> Result<(), VersionError> {
     let version = &shown.version;
     let project_id: Option<Uuid> = sqlx::query_scalar(
         "SELECT id FROM chatgpt_archive.projects WHERE account_id = $1 AND external_id = $2",

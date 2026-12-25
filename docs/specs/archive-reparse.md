@@ -27,21 +27,21 @@ When a condition fails, no parser runs and no row, revision, blob or event chang
 ## Report
 
 - The report has the archive, the target parser, the raw digest, the changes, the warnings, the completeness and the event subjects. An apply directly after a dry run reports the same.
-- A change names a `project`, a `conversation` or an `asset` as `added`, `changed`, `unchanged` or `proposed_removal`, compared with what this archive showed before.
+- A change names a `project`, a `conversation` with its project, or an `asset` as `added`, `changed`, `unchanged` or `proposed_removal`, compared with what this archive showed before.
 - An event subject is `project:<id>` or `conversation:<id>` of a record that was added or changed. No fact is about a file.
 - The completeness is that of the new reading: `complete` without a gap, else `structurally_partial`.
 
 ## Apply
 
 - One transaction writes the reprocessing run, an import run with the new parser, its completeness report, the changed records and the [facts](archive-fact-projection.md), with the functions of the import. A record that the database refuses is counted, as in an import.
-- A record with the content that this archive showed before keeps its row and its parser stamp.
-- A conversation whose current content the provider changed later stays as it is, and the new reading is kept as history ([which content is current](import-state.md#which-content-is-current)). The report still names it `changed`. A message that only this archive has is corrected.
+- A record with the content that this archive showed before keeps its row and its parser stamp, also when another archive changed the row since. A conversation gets the project that the earlier parser did not find.
+- A conversation whose current content the provider changed later, as the new reading has it, shows that content, and the new reading is kept as history ([which content is current](import-state.md#which-content-is-current)). The report still names it `changed`. A message that only this archive has is corrected.
 - A file keeps its stored bytes when the newer reading has none.
 - The command answers with the first report when the archive was already read with this parser by a reparse. It then adds no revision, asset, report or event.
 - When nothing changed, the run is recorded as `unchanged` with the new parser, and no fact about a record is sent. The `archive.imported` fact is sent again only with a changed record, or when the completeness report changed.
 
 ## Missing records
 
-A record that the newer parser does not return stays. The report lists it as `proposed_removal` with the warning `coverage_omission`, and the completeness report has a gap of that kind. Reparse deletes nothing and sends no tombstone: only a privacy deletion erases.
+A record that the newer parser does not return stays. The report lists it as `proposed_removal` with the warning `coverage_omission`, and the completeness report has a gap of that kind. A message that is not returned stays in the version of its conversation, and the same warning names the conversation. Reparse deletes nothing and sends no tombstone: only a privacy deletion erases.
 
-Tests: `crates/chatgpt-archive/tests/reparse.rs`, `crates/chatgpt-archive/tests/reparse_everything.rs`, `services/chatgpt-archive/tests/reparse_command.rs`.
+Tests: `crates/chatgpt-archive/tests/reparse.rs`, `crates/chatgpt-archive/tests/reparse_everything.rs`, `crates/chatgpt-archive/tests/one_rule.rs`, `services/chatgpt-archive/tests/reparse_command.rs`.

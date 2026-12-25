@@ -17,7 +17,6 @@ use uuid::Uuid;
 
 use super::erasure::{PublishedFacts, drop_published_fact_rows, enqueue_erasure_commands};
 use super::execution::DurableRequest;
-use super::restore::restore_retained_versions;
 use super::service::{
     FinalizationFault, PrivacyDeletionError, PrivacyDeletionService, lock_tenant,
 };
@@ -26,6 +25,9 @@ use crate::contract_projection::{
     Deletion, Survivors, find_survivors as find_survivors_in, reannounce,
 };
 use crate::pg_instant::database_now;
+use crate::record_restore::{
+    conversations_with_history_of, restore_file_names, restore_retained_versions,
+};
 use crate::{NormalizedArchiveEvent, OutboxPlacement};
 
 type Tx<'a> = Transaction<'a, Postgres>;
@@ -68,17 +70,24 @@ pub(super) async fn remove_rows(
     // The ledger is read before the rows go: a tenant-scope deletion removes the account, and the
     // ledger rows of an account go with it (XR-021 CONTRACTS.md R5-06).
     let announcements = read_announcements(&mut transaction, durable.tenant_id, request_id).await?;
+    let exports = item_ids(&mut transaction, request_id, "export", "remove").await?;
+    let with_history = conversations_with_history_of(&mut transaction, &exports).await?;
+    let files = files_of(&mut transaction, &exports).await?;
     let mut dropped_facts =
         delete_scoped_rows(&mut transaction, request_id, durable.tenant_id).await?;
     // A survivor must hold only what a retained export holds, before it is announced again.
-    restore_retained_versions(&mut transaction, durable.tenant_id).await?;
+    let rebuilt =
+        restore_retained_versions(&mut transaction, durable.tenant_id, &with_history).await?;
+    restore_file_names(&mut transaction, durable.tenant_id, &files).await?;
     let removed_at = database_now(&mut transaction).await?;
     let deletion = Deletion {
         request_id,
         account_id: durable.tenant_id,
         tombstoned_at: removed_at,
     };
-    let outdated = survivors.add_outdated(&mut transaction, &deletion).await?;
+    let outdated = survivors
+        .add_outdated(&mut transaction, &deletion, &rebuilt)
+        .await?;
     dropped_facts.merge(drop_published_fact_rows(&mut transaction, &outdated, &[]).await?);
     insert_tombstones(
         &mut transaction,
@@ -119,6 +128,17 @@ pub(super) async fn remove_rows(
         return Err(PrivacyDeletionError::InjectedFinalization);
     }
     Ok(())
+}
+
+/// The files that `exports` name or hold.
+async fn files_of(transaction: &mut Tx<'_>, exports: &[Uuid]) -> Result<Vec<Uuid>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT DISTINCT entity_id FROM chatgpt_archive.export_entity_observations
+         WHERE entity_kind = 'asset' AND export_id = ANY($1)",
+    )
+    .bind(exports)
+    .fetch_all(&mut **transaction)
+    .await
 }
 
 /// Deletes every selected row, dependents first, in foreign-key-safe order, and returns the

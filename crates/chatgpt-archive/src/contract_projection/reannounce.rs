@@ -6,7 +6,7 @@
 //! what a retained export still holds. Each such survivor is announced again as an update whose
 //! provenance names the earliest retained export that presented the content the record holds,
 //! stamped after the tombstone so a consumer applies it afterwards. The content itself was put
-//! back to a version a retained export presented before this runs (`privacy_deletion::restore`).
+//! back to a version a retained export presented before this runs (`record_restore`).
 
 use ratatoskr_ai_archive_contracts::{
     AiArchiveProvenance, AiConversation, AiConversationUpdated, AiProjectUpdated, AiProvider,
@@ -50,8 +50,9 @@ impl Survivors {
     }
 
     /// Adds the retained conversations whose latest fact, under a retained archive, no longer says
-    /// what the restored row says, and returns the outbox ids of all their facts, which the new
-    /// fact replaces.
+    /// what the restored row says. Returns the outbox ids of the facts that have to go: all of such
+    /// a conversation, which the new fact replaces, and of one that the deletion wrote again
+    /// (`rebuilt`) each that says something else than the row.
     ///
     /// An older archive that brings a message to newer content announces that content under its
     /// own name, so such a fact can hold text that only a deleted archive had. It must run AFTER
@@ -60,46 +61,71 @@ impl Survivors {
         &mut self,
         transaction: &mut Tx<'_>,
         deletion: &Deletion,
+        rebuilt: &[Uuid],
     ) -> Result<Vec<i64>, ProjectionError> {
-        let mut candidates = retained(transaction, deletion.request_id, "conversation").await?;
-        candidates.retain(|id| !self.conversations.contains(id));
-        let mut replaced = Vec::new();
-        for id in candidates {
-            let latest: Option<Option<serde_json::Value>> = sqlx::query_scalar(
-                "SELECT payload #> '{payload,conversation}' FROM chatgpt_archive.outbox_events
-                 WHERE aggregate_id = $1 AND event_type = ANY($2) ORDER BY id DESC LIMIT 1",
+        let mut dropped = Vec::new();
+        for id in retained(transaction, deletion.request_id, "conversation").await? {
+            let announced_again = self.conversations.contains(&id);
+            let is_rebuilt = rebuilt.contains(&id);
+            if announced_again && !is_rebuilt {
+                continue;
+            }
+            // Only a conversation that was written again can have earlier facts with other text.
+            let facts: Vec<(i64, Option<serde_json::Value>)> = sqlx::query_as(
+                "SELECT id, payload #> '{payload,conversation}' FROM chatgpt_archive.outbox_events
+                 WHERE aggregate_id = $1 AND event_type = ANY($2) ORDER BY id DESC
+                 LIMIT CASE WHEN $3 THEN NULL ELSE 1 END",
             )
             .bind(id)
             .bind(CONVERSATION_TYPES.as_slice())
-            .fetch_optional(&mut **transaction)
+            .bind(is_rebuilt)
+            .fetch_all(&mut **transaction)
             .await?;
-            let Some(latest) = latest.flatten() else {
+            if facts.is_empty() {
+                continue;
+            }
+            let Some(row) = messages::conversation_rows_of(transaction, &[id])
+                .await?
+                .pop()
+            else {
                 continue;
             };
-            let latest: AiConversation = serde_json::from_value(latest)?;
-            for row in messages::conversation_rows_of(transaction, &[id]).await? {
-                let Some((_, _, conversation)) =
-                    restored_conversation(transaction, deletion, row).await?
-                else {
-                    continue;
-                };
-                if conversation == latest {
-                    continue;
-                }
+            let Some((_, _, conversation)) =
+                restored_conversation(transaction, deletion, row).await?
+            else {
+                continue;
+            };
+            let mut other = Vec::new();
+            for (fact, announced) in facts {
+                let announced: Option<AiConversation> =
+                    announced.map(serde_json::from_value).transpose()?;
+                other.push((fact, announced.as_ref() != Some(&conversation)));
+            }
+            if !announced_again && other.first().is_some_and(|(_, differs)| *differs) {
                 self.conversations.push(id);
-                let facts: Vec<i64> = sqlx::query_scalar(
-                    "SELECT id FROM chatgpt_archive.outbox_events
-                     WHERE aggregate_id = $1 AND event_type = ANY($2)",
-                )
-                .bind(id)
-                .bind(CONVERSATION_TYPES.as_slice())
-                .fetch_all(&mut **transaction)
-                .await?;
-                replaced.extend(facts);
+                dropped.extend(conversation_facts(transaction, id).await?);
+            } else {
+                let differing = other.into_iter().filter(|(_, differs)| *differs);
+                dropped.extend(differing.map(|(fact, _)| fact));
             }
         }
-        Ok(replaced)
+        Ok(dropped)
     }
+}
+
+/// The outbox ids of all facts of a conversation.
+async fn conversation_facts(
+    transaction: &mut Tx<'_>,
+    conversation_id: Uuid,
+) -> Result<Vec<i64>, sqlx::Error> {
+    sqlx::query_scalar(
+        "SELECT id FROM chatgpt_archive.outbox_events
+         WHERE aggregate_id = $1 AND event_type = ANY($2)",
+    )
+    .bind(conversation_id)
+    .bind(CONVERSATION_TYPES.as_slice())
+    .fetch_all(&mut **transaction)
+    .await
 }
 
 /// The deletion whose survivors are announced again.

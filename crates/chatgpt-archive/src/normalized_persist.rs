@@ -6,6 +6,7 @@
 //! revisions. Nothing here reads the in-memory parse again after the rows are
 //! written; `contract_projection` reads the rows back.
 
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashSet};
 
 use serde_json::Value;
@@ -14,11 +15,12 @@ use uuid::Uuid;
 
 use crate::conversation_messages::persist_messages;
 use crate::entity_versions::{
-    CONVERSATION, ConversationVersion, PROJECT, ProjectVersion, Standing, VersionError,
-    append_revision, conversation_standing, has_revision, keep_conversation_version,
-    keep_project_version, observe, set_conversation_digest,
+    CONVERSATION, ConversationVersion, PROJECT, Presented, ProjectVersion, Standing, VersionError,
+    append_revision, has_revision, is_older, keep_conversation_version, keep_project_version,
+    observe, presented, set_conversation_digest, winning_digest,
 };
 use crate::reconciliation::digest::conversation_digest;
+use crate::record_restore::{restore_conversation, restore_project, retained_versions};
 use crate::reparse::ReparseError;
 use crate::{ParsedConversation, ParsedConversations, ParsedProject, ParserId};
 
@@ -46,14 +48,7 @@ pub(crate) async fn persist_records(
     scope: &ExportScope<'_>,
     records: &ParsedConversations,
 ) -> Result<(), ReparseError> {
-    let projects = persist_projects(
-        transaction,
-        scope.account_id,
-        scope.export_id,
-        records,
-        scope.parser,
-    )
-    .await?;
+    let projects = persist_projects(transaction, scope, records).await?;
     for parsed in &records.conversations {
         let project = project_external_id_of(records, &parsed.external_id);
         let id = project.as_ref().and_then(|id| projects.get(id).copied());
@@ -65,24 +60,17 @@ pub(crate) async fn persist_records(
 /// Persists what an export shows of one conversation, and says what that is to the shared row.
 ///
 /// The content that the provider changed last is the current one. An older version is recorded as
-/// shown by the export, and only the messages that no other export holds are written.
+/// shown by the export, and only the messages that no other export holds are written. The content
+/// that the export showed before is no news, whatever the row holds now.
 pub(crate) async fn persist_conversation(
     transaction: &mut Tx<'_>,
     scope: &ExportScope<'_>,
     parsed: &ParsedConversation,
     project: Option<(String, Uuid)>,
 ) -> Result<Standing, ReparseError> {
-    let digest = conversation_digest(parsed);
-    let standing = conversation_standing(
-        transaction,
-        scope,
-        &parsed.external_id,
-        storable_epoch(parsed.updated_at_epoch_seconds),
-    )
-    .await?;
-    if standing == Standing::Repeated {
-        return Ok(standing);
-    }
+    let before = presented(transaction, scope, CONVERSATION, &parsed.external_id).await?;
+    let (version, is_latest) = with_earlier_reading(parsed, before.as_ref());
+    let digest = conversation_digest(&version);
     // One row per provider conversation id for the account, shared by every export that
     // holds it (XR-021 CONTRACTS.md R3-06).
     let (id, held): (Uuid, Option<String>) = sqlx::query_as(
@@ -109,18 +97,120 @@ pub(crate) async fn persist_conversation(
         Some(&digest),
     )
     .await?;
-    if held.as_deref() == Some(digest.as_str()) {
-        observe_messages(transaction, scope.export_id, id, parsed).await?;
-        return Ok(standing);
+    let shown_before = before
+        .as_ref()
+        .is_some_and(|before| before.digest == digest);
+    let standing = if shown_before || held.as_deref() == Some(digest.as_str()) {
+        link_project(transaction, id, &digest, project, shown_before).await?;
+        if held.as_deref() == Some(digest.as_str()) {
+            Standing::Current
+        } else {
+            Standing::Past
+        }
+    } else {
+        persist_version(transaction, scope, (id, held), &version, &digest, project).await?
+    };
+    observe_messages(transaction, scope.export_id, id, parsed).await?;
+    Ok(if is_latest { standing } else { Standing::Past })
+}
+
+/// The version that an export shows once `parsed` is read, and whether its header is that of
+/// `parsed`.
+///
+/// An export has one version of a record. Of two copies in one archive the later `update_time`
+/// counts, and a newer reading replaces an earlier one. The messages that only the other one has
+/// are added, so no text is lost and a deletion can write them again.
+fn with_earlier_reading<'a>(
+    parsed: &'a ParsedConversation,
+    before: Option<&'a Presented>,
+) -> (Cow<'a, ParsedConversation>, bool) {
+    let Some((read_now, earlier)) =
+        before.and_then(|before| Some((before.read_now, before.conversation.as_ref()?)))
+    else {
+        return (Cow::Borrowed(parsed), true);
+    };
+    let is_latest = !(read_now
+        && is_older(
+            storable_epoch(parsed.updated_at_epoch_seconds),
+            storable_epoch(earlier.updated_at_epoch_seconds),
+        ));
+    let (latest, other) = if is_latest {
+        (parsed, earlier)
+    } else {
+        (earlier, parsed)
+    };
+    let known: HashSet<&str> = latest
+        .messages
+        .iter()
+        .map(|message| message.external_id.as_str())
+        .collect();
+    let mut version = Cow::Borrowed(latest);
+    for message in &other.messages {
+        if !known.contains(message.external_id.as_str()) {
+            version.to_mut().messages.push(message.clone());
+        }
     }
+    (version, is_latest)
+}
+
+/// Puts a conversation whose content is known into its project. An archive can name the project
+/// that an earlier one, or an earlier parser, did not. When the export only shows again what it
+/// showed before, it fills what is missing and moves nothing.
+async fn link_project(
+    transaction: &mut Tx<'_>,
+    conversation_id: Uuid,
+    digest: &str,
+    project: Option<(String, Uuid)>,
+    only_missing: bool,
+) -> Result<(), sqlx::Error> {
+    let Some((external_id, project_id)) = project else {
+        return Ok(());
+    };
+    sqlx::query(
+        "UPDATE chatgpt_archive.entity_versions
+         SET snapshot = jsonb_set(snapshot, '{project_external_id}', to_jsonb($3::text))
+         WHERE entity_kind = 'conversation' AND entity_id = $1 AND content_digest = $2
+           AND snapshot ->> 'project_external_id' IS DISTINCT FROM $3
+           AND (NOT $4 OR snapshot ->> 'project_external_id' IS NULL)",
+    )
+    .bind(conversation_id)
+    .bind(digest)
+    .bind(external_id)
+    .bind(only_missing)
+    .execute(&mut **transaction)
+    .await?;
+    sqlx::query(
+        "UPDATE chatgpt_archive.conversations SET project_id = $3
+         WHERE id = $1 AND content_digest = $2 AND project_id IS DISTINCT FROM $3
+           AND (NOT $4 OR project_id IS NULL)",
+    )
+    .bind(conversation_id)
+    .bind(digest)
+    .bind(project_id)
+    .bind(only_missing)
+    .execute(&mut **transaction)
+    .await?;
+    Ok(())
+}
+
+/// Writes a version that neither the export showed before nor the row holds. The row then shows
+/// the version that wins among those of all archives.
+async fn persist_version(
+    transaction: &mut Tx<'_>,
+    scope: &ExportScope<'_>,
+    (id, held): (Uuid, Option<String>),
+    version: &ParsedConversation,
+    digest: &str,
+    project: Option<(String, Uuid)>,
+) -> Result<Standing, ReparseError> {
     let parser = scope.parser;
     let (project_external_id, project_id) = project.unzip();
     keep_conversation_version(
         transaction,
         id,
-        &digest,
+        digest,
         &ConversationVersion {
-            conversation: parsed.clone(),
+            conversation: version.clone(),
             project_external_id,
             parser_name: parser.name.clone(),
             parser_version: parser.version.clone(),
@@ -128,19 +218,26 @@ pub(crate) async fn persist_conversation(
     )
     .await?;
     let stamp = (parser.name.as_str(), parser.version.as_str());
-    if standing == Standing::Past {
-        if !has_revision(transaction, id, &digest).await? {
-            append_revision(transaction, id, scope.export_id, &digest, stamp).await?;
-        }
-        let kept = messages_of_other_exports(transaction, scope.export_id, id).await?;
-        persist_messages(transaction, scope.export_id, id, parsed, &kept).await?;
-        return Ok(standing);
+    let winner = winning_digest(transaction, id).await?;
+    if winner.as_deref() == Some(digest) {
+        append_revision(transaction, id, scope.export_id, digest, stamp).await?;
+        set_conversation_digest(transaction, id, digest).await?;
+        persist_header(transaction, id, project_id, version, parser).await?;
+        persist_messages(transaction, scope.export_id, id, version, &HashSet::new()).await?;
+        return Ok(Standing::Current);
     }
-    append_revision(transaction, id, scope.export_id, &digest, stamp).await?;
-    set_conversation_digest(transaction, id, &digest).await?;
-    persist_header(transaction, id, project_id, parsed, parser).await?;
-    persist_messages(transaction, scope.export_id, id, parsed, &HashSet::new()).await?;
-    Ok(standing)
+    if !has_revision(transaction, id, digest).await? {
+        append_revision(transaction, id, scope.export_id, digest, stamp).await?;
+    }
+    if held == winner {
+        let kept = messages_of_other_exports(transaction, scope.export_id, id).await?;
+        persist_messages(transaction, scope.export_id, id, version, &kept).await?;
+    } else {
+        // The row showed an earlier reading of this export, and another archive wins now.
+        let versions = retained_versions(transaction, CONVERSATION, id).await?;
+        restore_conversation(transaction, scope.account_id, id, &versions).await?;
+    }
+    Ok(Standing::Past)
 }
 
 /// The messages that an export presented are evidence of it too, so deleting an earlier export
@@ -195,74 +292,58 @@ async fn messages_of_other_exports(
     Ok(ids.into_iter().collect())
 }
 
-/// Upserts every project the parse evidenced and returns provider id to row id.
+/// Persists every project the parse evidenced and returns provider id to row id.
 ///
-/// A project's parser stamp moves to `parser` only when its content changed, so a
-/// newer parser release that reads the same project does not make it look new.
+/// A project has no time, so the version of the archive that was received last is the current one.
+/// A row keeps the stamp of the parser that its content was first written under.
 ///
 /// # Errors
 ///
 /// Returns the database or encoding error when a row cannot be written.
-pub(crate) async fn persist_projects(
+async fn persist_projects(
     transaction: &mut Tx<'_>,
-    tenant_id: Uuid,
-    export_id: Uuid,
+    scope: &ExportScope<'_>,
     parsed: &ParsedConversations,
-    parser: &ParserId,
 ) -> Result<BTreeMap<String, Uuid>, VersionError> {
     let mut ids = BTreeMap::new();
     for project in &parsed.projects {
-        let mut version = ProjectVersion {
+        let version = ProjectVersion {
             title: project.title.clone(),
             description: project.description.clone(),
             instructions: instruction_text(project),
-            parser_name: parser.name.clone(),
-            parser_version: parser.version.clone(),
+            parser_name: scope.parser.name.clone(),
+            parser_version: scope.parser.version.clone(),
         };
         let digest = version.digest();
-        let (id, stamp_name, stamp_version): (Uuid, Option<String>, Option<String>) =
-            sqlx::query_as(
-                "INSERT INTO chatgpt_archive.projects
-                 (id, account_id, external_id, title, description, instructions,
-                  first_seen_export, last_seen_export, parser_name, parser_version,
-                  content_digest)
-                 VALUES ($1, $2, $3, $4, $5, $6, $7, $7, $8, $9, $10)
-                 ON CONFLICT (account_id, external_id) DO UPDATE
-                 SET parser_name = CASE WHEN chatgpt_archive.projects.content_digest = $10
-                                         AND chatgpt_archive.projects.parser_name IS NOT NULL
-                                    THEN chatgpt_archive.projects.parser_name
-                                    ELSE EXCLUDED.parser_name END,
-                     parser_version = CASE WHEN chatgpt_archive.projects.content_digest = $10
-                                            AND chatgpt_archive.projects.parser_version
-                                                IS NOT NULL
-                                       THEN chatgpt_archive.projects.parser_version
-                                       ELSE EXCLUDED.parser_version END,
-                     title = EXCLUDED.title, description = EXCLUDED.description,
-                     instructions = EXCLUDED.instructions,
-                     content_digest = EXCLUDED.content_digest,
-                     first_seen_export = COALESCE(chatgpt_archive.projects.first_seen_export,
-                                                  EXCLUDED.first_seen_export),
-                     last_seen_export = EXCLUDED.last_seen_export, updated_at = now()
-                 RETURNING id, parser_name, parser_version",
-            )
-            .bind(Uuid::now_v7())
-            .bind(tenant_id)
-            .bind(&project.external_id)
-            .bind(&version.title)
-            .bind(&version.description)
-            .bind(&version.instructions)
-            .bind(export_id)
-            .bind(&parser.name)
-            .bind(&parser.version)
-            .bind(&digest)
-            .fetch_one(&mut **transaction)
-            .await?;
-        // The stamp the row carries now is the one this content was first written under.
-        version.parser_name = stamp_name.unwrap_or(version.parser_name);
-        version.parser_version = stamp_version.unwrap_or(version.parser_version);
-        observe(transaction, export_id, PROJECT, id, Some(&digest)).await?;
+        let before = presented(transaction, scope, PROJECT, &project.external_id).await?;
+        let (id, held): (Uuid, Option<String>) = sqlx::query_as(
+            "INSERT INTO chatgpt_archive.projects
+             (id, account_id, external_id, first_seen_export, last_seen_export)
+             VALUES ($1, $2, $3, $4, $4)
+             ON CONFLICT (account_id, external_id) DO UPDATE
+             SET first_seen_export = COALESCE(chatgpt_archive.projects.first_seen_export,
+                                              EXCLUDED.first_seen_export),
+                 last_seen_export = EXCLUDED.last_seen_export, updated_at = now()
+             RETURNING id, content_digest",
+        )
+        .bind(Uuid::now_v7())
+        .bind(scope.account_id)
+        .bind(&project.external_id)
+        .bind(scope.export_id)
+        .fetch_one(&mut **transaction)
+        .await?;
+        observe(transaction, scope.export_id, PROJECT, id, Some(&digest)).await?;
         keep_project_version(transaction, id, &version).await?;
         ids.insert(project.external_id.clone(), id);
+        if before.is_some_and(|before| before.digest == digest) {
+            continue;
+        }
+        let versions = retained_versions(transaction, PROJECT, id).await?;
+        if let Some(latest) = versions.last()
+            && held.as_ref() != Some(&latest.1)
+        {
+            restore_project(transaction, id, latest).await?;
+        }
     }
     Ok(ids)
 }

@@ -8,98 +8,22 @@
 mod chatgpt_export;
 mod common;
 
-use std::collections::BTreeSet;
-use std::sync::Arc;
-
+use chatgpt_export::releases::{engine, import, importer, release, reparse};
 use chatgpt_export::{PHOTO, bytes, conversation, message, text};
-use common::sending::{Sender, USER};
+use common::sending::Sender;
 use common::{archive_limits, archive_of};
-use ratatoskr_chatgpt_archive::reparse::{
-    ReparseChangeKind, ReparseEngine, ReparseError, ReparseReport,
-};
-use ratatoskr_chatgpt_archive::{
-    AcquisitionMode, ArchiveLimits, InitialImportWorker, ParserId, ParserRegistration,
-    ParserRegistry,
-};
+use ratatoskr_chatgpt_archive::ArchiveLimits;
+use ratatoskr_chatgpt_archive::reparse::{ReparseChangeKind, ReparseError, ReparseReport};
 use serde_json::json;
 
-const NAME: &str = "chatgpt-consumer-export";
 /// The largest record that the earlier release accepts.
 const SMALL: u64 = 2_000;
-
-fn release(version: &str) -> ParserId {
-    ParserId {
-        name: NAME.to_owned(),
-        version: version.to_owned(),
-    }
-}
-
-fn registry(versions: &[&str]) -> Arc<ParserRegistry> {
-    let mut registry = ParserRegistry::default();
-    for version in versions {
-        registry
-            .register(ParserRegistration {
-                id: release(version),
-                modes: vec![AcquisitionMode::ConsumerExport],
-                required_signals: BTreeSet::new(),
-                refused_signals: BTreeSet::new(),
-            })
-            .expect("one release of each version");
-    }
-    Arc::new(registry)
-}
 
 fn small() -> ArchiveLimits {
     ArchiveLimits {
         max_record_bytes: SMALL,
         ..archive_limits()
     }
-}
-
-/// The importer with one release of the parser. A small record limit stands for an earlier release
-/// that reads less.
-fn importer(sender: &Sender, version: &str, limits: ArchiveLimits) -> InitialImportWorker {
-    InitialImportWorker::new(
-        sender.pool().clone(),
-        sender.blobs().clone(),
-        registry(&[version]),
-        limits,
-    )
-    .with_platform_users(vec![(
-        USER.parse().expect("a user id"),
-        common::imports::ACCOUNT.to_owned(),
-    )])
-}
-
-fn engine(sender: &Sender, limits: ArchiveLimits) -> ReparseEngine {
-    ReparseEngine::new(
-        sender.pool().clone(),
-        sender.blobs().clone(),
-        registry(&["9.0.0"]),
-        limits,
-    )
-    .with_platform_users(vec![(
-        USER.parse().expect("a user id"),
-        common::imports::ACCOUNT.to_owned(),
-    )])
-}
-
-async fn import(sender: &Sender, archive: &[u8], limits: ArchiveLimits) {
-    sender.send(archive).await;
-    common::drain(&importer(sender, "0.0.1", limits)).await;
-}
-
-async fn reparse(
-    sender: &Sender,
-    archive: &[u8],
-    limits: ArchiveLimits,
-) -> Result<ReparseReport, ReparseError> {
-    let (_, archive_id, account) = sender.export_of(archive).await;
-    let engine = engine(sender, limits);
-    let plan = engine.plan(account, archive_id, release("9.0.0")).await?;
-    let report = engine.apply(&plan).await?;
-    assert_eq!(report, plan.report, "the plan says what the apply does");
-    Ok(report)
 }
 
 /// Two conversations, of which the second one is longer than [`SMALL`] and names a file.

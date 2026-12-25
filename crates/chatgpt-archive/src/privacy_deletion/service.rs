@@ -40,6 +40,15 @@ pub enum PrivacyDeletionError {
     InjectedFinalization,
 }
 
+impl From<crate::entity_versions::VersionError> for PrivacyDeletionError {
+    fn from(error: crate::entity_versions::VersionError) -> Self {
+        match error {
+            crate::entity_versions::VersionError::Store(error) => Self::Store(error),
+            crate::entity_versions::VersionError::Encode(error) => Self::Encode(error),
+        }
+    }
+}
+
 /// Hand-written persistence fault used to prove transaction ownership.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum FinalizationFault {

@@ -52,17 +52,17 @@ Tests: `crates/chatgpt-archive/tests/import_again.rs`, `crates/chatgpt-archive/t
 Several archives can hold one conversation. The content that the provider changed last is the current one, by the `update_time` of the record. The rule is the same for an import, a [reparse](archive-reparse.md) and the content that a [privacy deletion](privacy-deletion.md) leaves.
 
 - A conversation whose `update_time` is earlier than that of the current content is history. The archive is recorded as having shown it, with a snapshot of its version and a revision. The title, the project and the stored messages with their parents and parts stay as they are.
-- With equal times, or when one side has no readable time, the content that is written last is the current one. The synthetic format has no time of a project, so this always holds for a project.
+- The archives count in the order in which they were received. With equal times, or when one side has no readable time, the later one wins. The synthetic format has no time of a project, so this always holds for a project.
 - Current content decides each message it holds: role, model, times, parent and parts become exactly its own. Changed parts are a new revision of the message, `messages.content_revision` names the one it shows, and the earlier ones stay as history. Messages that the current content does not hold stay.
 - What only the older archive has still arrives: a conversation, a message, a file, and the bytes of a file that was only named. Such a message keeps its own parent.
-- A file has no time of a change. Its name and media type follow the conversation that names it: older content fills only what is missing.
-- Equal content from another archive changes nothing: no part, no revision and no fact.
+- A file has no time of a change. Its name and media type follow the conversation that names it: older content fills only what is missing. After a privacy deletion only the conversations that stay name it, the last changed one first, and without one the file has no name.
+- Equal content from another archive changes nothing: no part, no revision and no fact. The project list is not part of the content, so an archive that puts the conversation into another project moves it there.
 - Knowledge gets a fact only when the current record changed. When an older archive adds a message, the conversation is announced again with its current title and that message.
 - The operation ends with the result of its import in every case.
-- An archive is not older than itself. When it holds a record twice, the later `update_time` counts and the other one leaves no snapshot. When another parser reads an earlier time in the only archive that showed the current content, the new reading replaces the old one.
+- An archive shows one version of a record. When it holds a conversation twice, the version is that of the later `update_time` with the messages that only the other copy has, and the other copy leaves no snapshot. When another parser reads the archive, its reading replaces the earlier one in the same way, and the winner among all archives is looked for again.
 - The archive keeps no list of what was deleted. An archive that is sent after a privacy deletion and holds a deleted record brings it back.
 
-Tests: `crates/chatgpt-archive/tests/newer_content.rs`, `crates/chatgpt-archive/tests/cumulative_exports.rs`.
+Tests: `crates/chatgpt-archive/tests/newer_content.rs`, `crates/chatgpt-archive/tests/one_rule.rs`, `crates/chatgpt-archive/tests/cumulative_exports.rs`.
 
 ## Import worker
 

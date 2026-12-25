@@ -77,6 +77,7 @@ pub mod portable_export;
 pub mod privacy_deletion;
 pub mod receipt;
 pub mod reconciliation;
+mod record_restore;
 pub mod reparse;
 mod stream_erasure;
 pub use contract_projection::ProjectionError;

@@ -17,7 +17,8 @@ type Tx<'a> = Transaction<'a, Postgres>;
 /// Makes each message of `conversation` exactly what the conversation says: role, model, times,
 /// parent and parts. Messages that it does not hold stay as they are.
 ///
-/// A message in `kept` belongs to later content: it is only recorded as observed.
+/// A message in `kept` belongs to later content: it is only recorded as observed. The time of an
+/// observation that is there already stays.
 ///
 /// # Errors
 ///
@@ -49,7 +50,7 @@ pub(crate) async fn persist_messages(
         sqlx::query(
             "INSERT INTO chatgpt_archive.export_entity_observations
              (export_id, entity_kind, entity_id) VALUES ($1, 'message', $2)
-             ON CONFLICT (export_id, entity_kind, entity_id) DO UPDATE SET observed_at = now()",
+             ON CONFLICT (export_id, entity_kind, entity_id) DO NOTHING",
         )
         .bind(export_id)
         .bind(message_id)
