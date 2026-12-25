@@ -13,6 +13,7 @@
 mod attachments;
 mod messages;
 mod reannounce;
+mod texts;
 
 pub(crate) use reannounce::{Deletion, Survivors, find_survivors, reannounce};
 
@@ -21,7 +22,7 @@ use reannounce::retained_conversation;
 use ratatoskr_ai_archive_contracts::{
     AiArchiveCompleteness, AiArchiveImport, AiArchiveProvenance, AiCompletenessReport,
     AiConversation, AiConversationAdded, AiConversationUpdated, AiGap, AiProject, AiProjectAdded,
-    AiProjectUpdated, AiProvider, AiText, AiTitle, ParserName, ParserVersion,
+    AiProjectUpdated, AiProvider, AiTitle, ParserName, ParserVersion,
 };
 use ratatoskr_identifiers::{
     AiArchiveId, AiConversationId, AiProjectId, BlobRef, ContentDigest, DigestAlgorithm, DigestHex,
@@ -405,8 +406,8 @@ fn project_fact(
         provider: provenance.provider.clone(),
         external_project_id: EntityLocalId::parse(&external_id).ok(),
         title: project_title(title.as_deref(), &external_id)?,
-        description: description.and_then(|text| AiText::parse(&text).ok()),
-        instructions: instructions.and_then(|text| AiText::parse(&text).ok()),
+        description: description.as_deref().and_then(texts::field),
+        instructions: instructions.as_deref().and_then(texts::field),
         provider_created_at: None,
         provider_updated_at: None,
         parser_name: provenance.parser_name.clone(),
