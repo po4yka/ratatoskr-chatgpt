@@ -6,7 +6,8 @@ All settings come from environment variables with the prefix `RATATOSKR__`. A do
 
 - The key set is closed: every key is a typed field in `crates/chatgpt-archive/src/config.rs`. An unknown key under the prefix or a value that is not Unicode is a violation.
 - All violations are reported together. Each names the key and the rule, and never the value.
-- The service and `portable-export` exit 78 on a violation. The other commands exit 2.
+- `check-config` loads the settings, opens nothing and prints them. It is the first step of the [unit](deployment.md).
+- The service, `check-config` and `portable-export` exit 78 on a violation. The other commands exit 2.
 - Secrets never appear in a log, an error or debug output. They render as `[REDACTED]`.
 
 ## Keys

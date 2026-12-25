@@ -1,0 +1,68 @@
+[Unit]
+Description=Ratatoskr ChatGPT Archive
+Documentation=https://github.com/po4yka/ratatoskr-chatgpt/blob/main/docs/specs/deployment.md
+After=network-online.target
+Wants=network-online.target
+StartLimitIntervalSec=0
+# Stopped and restarted with the rest of the deployment; see ratatoskr.target in ratatoskr-platform.
+PartOf=ratatoskr.target
+
+[Service]
+Type=exec
+# The user and its group come from deploy/sysusers.d/ratatoskr-chatgpt.conf.
+User=ratatoskr-chatgpt
+Group=ratatoskr-chatgpt
+EnvironmentFile=/etc/ratatoskr/chatgpt.conf
+ExecStartPre=/usr/local/bin/ratatoskr-chatgpt-archive check-config
+ExecStart=/usr/local/bin/ratatoskr-chatgpt-archive
+Restart=always
+RestartSec=10s
+KillSignal=SIGTERM
+# The listeners and then the tasks each stop within RATATOSKR__LIMITS__SHUTDOWN_TIMEOUT_MS (10 seconds
+# by default), so systemd never kills a clean stop.
+TimeoutStopSec=35s
+
+StandardOutput=append:/mnt/nvme/ratatoskr/logs/chatgpt.log
+StandardError=append:/mnt/nvme/ratatoskr/logs/chatgpt.log
+
+# Starting values to measure on the host. An import needs about five times its largest conversation
+# (measured: 342 MiB for 65 MiB), and a conversation can have 100 MiB.
+MemoryHigh=768M
+MemoryMax=1G
+CPUQuota=100%
+TasksMax=256
+
+NoNewPrivileges=yes
+ProtectSystem=strict
+ProtectHome=yes
+PrivateTmp=yes
+PrivateDevices=yes
+ProtectKernelTunables=yes
+ProtectKernelModules=yes
+ProtectKernelLogs=yes
+ProtectControlGroups=yes
+ProtectClock=yes
+ProtectProc=invisible
+RestrictNamespaces=yes
+RestrictRealtime=yes
+RestrictSUIDSGID=yes
+RestrictAddressFamilies=AF_INET AF_INET6 AF_UNIX
+LockPersonality=yes
+MemoryDenyWriteExecute=yes
+SystemCallArchitectures=native
+SystemCallFilter=@system-service
+SystemCallErrorNumber=EPERM
+CapabilityBoundingSet=
+AmbientCapabilities=
+UMask=0077
+# `ratatoskr` is the shared group of every Ratatoskr unit: /etc/ratatoskr is 0750 root:ratatoskr and
+# /mnt/nvme/ratatoskr/logs 0770 root:ratatoskr (ratatoskr-platform deploy/README.md step 1), so
+# without it this process cannot reach its own nkey seed. `Group=` sets the primary group only.
+SupplementaryGroups=ratatoskr
+# Raw archives and extracted files, and the bytes of a receipt while they arrive. Both folders must
+# exist and belong to the user of the unit before the first start.
+ReadWritePaths=/mnt/nvme/ratatoskr/blobs/ratatoskr-chatgpt /mnt/nvme/ratatoskr/staging/ratatoskr-chatgpt
+ReadOnlyPaths=/etc/ratatoskr/chatgpt.nkey
+
+[Install]
+WantedBy=ratatoskr.target

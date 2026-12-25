@@ -148,6 +148,9 @@ pub fn main_result() -> ExitCode {
     let mut arguments = std::env::args();
     let _program = arguments.next();
     let subcommand = arguments.next();
+    if subcommand.as_deref() == Some("check-config") {
+        return check_config_main();
+    }
     if subcommand.as_deref() == Some("portable-export") {
         let Ok(command) = parse_portable_export_command(arguments) else {
             eprintln!("ratatoskr-chatgpt-archive: portable-export requires --tenant and --output");
@@ -206,6 +209,23 @@ pub fn main_result() -> ExitCode {
             tracing::error!(chain = %error, "the service stopped");
             eprintln!("ratatoskr-chatgpt-archive: the service stopped");
             ExitCode::FAILURE
+        }
+    }
+}
+
+/// Loads and validates the configuration without opening anything.
+///
+/// Both outputs go to stderr, because a line on stdout could be mistaken for a log record. The
+/// secrets are redacted by their types.
+fn check_config_main() -> ExitCode {
+    match Config::load() {
+        Ok(config) => {
+            eprintln!("ratatoskr-chatgpt-archive: configuration is valid.\n{config:#?}");
+            ExitCode::SUCCESS
+        }
+        Err(error) => {
+            eprintln!("ratatoskr-chatgpt-archive: {error}");
+            ExitCode::from(78)
         }
     }
 }
