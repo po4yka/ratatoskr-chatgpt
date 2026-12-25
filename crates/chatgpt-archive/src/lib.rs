@@ -42,6 +42,7 @@ pub mod admin;
 
 mod blob_protocol;
 pub mod blob_store;
+pub mod blob_sweep;
 
 pub use blob_store::{BlobStore, BlobStoreError};
 

@@ -13,6 +13,7 @@
 
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
+use std::time::SystemTime;
 
 use bytes::Bytes;
 use futures_core::Stream;
@@ -69,6 +70,24 @@ pub(crate) trait BlobBackend: core::fmt::Debug + Send + Sync {
 
     /// The private folder for bytes that are not published yet.
     fn staging(&self) -> PathBuf;
+
+    /// The length of the object with this digest, and when its bytes were stored last.
+    fn stored(&self, digest_hex: &str) -> Result<(u64, SystemTime), BlobStoreError>;
+
+    /// Makes the object with this digest look as if it was stored at `written`.
+    fn renew(&self, digest_hex: &str, written: SystemTime) -> Result<(), BlobStoreError>;
+
+    /// Whether the object with this digest begins like a ZIP, as every raw archive does.
+    fn is_zip(&self, digest_hex: &str) -> Result<bool, BlobStoreError>;
+
+    /// The folders of the objects, each named by the first two digits of their digests.
+    fn folders(&self) -> Result<Listing<String>, BlobStoreError>;
+
+    /// The digest of each object in one of [`Self::folders`], and when it was stored last.
+    fn objects(&self, folder: &str) -> Result<Listing<(String, SystemTime)>, BlobStoreError>;
+
+    /// Erases the staging files that were not written since `limit`.
+    fn erase_staging(&self, limit: SystemTime) -> Result<ErasedStaging, BlobStoreError>;
 
     /// Writes one small file into the staging folder, removes it and says whether that worked.
     fn writable_probe(&self) -> BackendFuture<bool>;
@@ -190,6 +209,86 @@ impl BlobStore {
         }
         self.backend.erase(reference.clone()).await
     }
+
+    /// Erases the object with this digest, unless it was stored at or after `written_before`. The
+    /// answer is whether it is gone now and was there before.
+    pub(crate) async fn erase_digest(
+        &self,
+        digest_hex: &str,
+        written_before: Option<SystemTime>,
+    ) -> Result<bool, BlobStoreError> {
+        let (length_bytes, written) = match self.backend.stored(digest_hex) {
+            Ok(stored) => stored,
+            Err(BlobStoreError::Missing) => return Ok(false),
+            Err(error) => return Err(error),
+        };
+        if written_before.is_some_and(|limit| written >= limit) {
+            return Ok(false);
+        }
+        let reference = BlobRef {
+            owner_service: BlobOwner::parse(OWNER).map_err(|_| BlobStoreError::Missing)?,
+            digest: ContentDigest {
+                algorithm: DigestAlgorithm::Sha256,
+                hex: DigestHex::parse(digest_hex).map_err(|_| BlobStoreError::Missing)?,
+            },
+            // The store keeps no media type, and an erasure does not look at it.
+            media_type: MediaType::parse("application/octet-stream")
+                .map_err(|_| BlobStoreError::InvalidMediaType)?,
+            length_bytes,
+        };
+        self.backend.erase(reference).await?;
+        Ok(true)
+    }
+
+    /// Makes the object with this digest look as if it was stored at `written`.
+    pub(crate) fn renew(
+        &self,
+        digest_hex: &str,
+        written: SystemTime,
+    ) -> Result<(), BlobStoreError> {
+        self.backend.renew(digest_hex, written)
+    }
+
+    /// Whether the object with this digest begins like a ZIP, as every raw archive does.
+    pub(crate) fn is_zip(&self, digest_hex: &str) -> Result<bool, BlobStoreError> {
+        self.backend.is_zip(digest_hex)
+    }
+
+    /// The folders of the objects. [`BlobStoreError::Missing`] means that nothing was ever stored,
+    /// or that the device is not there.
+    pub(crate) fn folders(&self) -> Result<Listing<String>, BlobStoreError> {
+        self.backend.folders()
+    }
+
+    /// The digest of each object in one of [`Self::folders`], and when it was stored last.
+    pub(crate) fn objects(
+        &self,
+        folder: &str,
+    ) -> Result<Listing<(String, SystemTime)>, BlobStoreError> {
+        self.backend.objects(folder)
+    }
+
+    /// Erases the staging files that were not written since `limit`. A running write writes to its
+    /// own all the time, and nothing reads one after a restart.
+    pub(crate) fn erase_staging(&self, limit: SystemTime) -> Result<ErasedStaging, BlobStoreError> {
+        self.backend.erase_staging(limit)
+    }
+}
+
+/// The names in one folder of the store.
+#[derive(Debug)]
+pub(crate) struct Listing<T> {
+    pub(crate) names: Vec<T>,
+    /// How many entries have a name or a type that this store does not write.
+    pub(crate) unrecognized: u64,
+}
+
+/// What [`BlobStore::erase_staging`] did.
+#[derive(Debug, Clone, Copy, Default)]
+pub(crate) struct ErasedStaging {
+    pub(crate) erased: u64,
+    /// How many entries have a name or a type that this store does not write.
+    pub(crate) unrecognized: u64,
 }
 
 /// Filesystem backend: staging plus hard-link publish, SHA-256 while
@@ -222,6 +321,42 @@ impl LocalFsBackend {
         };
         Ok(self.root.join("sha256").join(directory).join(remainder))
     }
+
+    fn digest_path(&self, digest_hex: &str) -> Result<PathBuf, BlobStoreError> {
+        let (directory, rest) = digest_hex
+            .split_at_checked(2)
+            .ok_or(BlobStoreError::Missing)?;
+        Ok(self.root.join("sha256").join(directory).join(rest))
+    }
+}
+
+fn is_lower_hex(value: &str, length: usize) -> bool {
+    value.len() == length
+        && value
+            .bytes()
+            .all(|byte| byte.is_ascii_digit() || (b'a'..=b'f').contains(&byte))
+}
+
+/// Whether the store gives this name to a staging file.
+fn is_staging_name(name: &str) -> bool {
+    let id = name.strip_prefix("probe-").or_else(|| {
+        name.strip_suffix(".part").and_then(|name| {
+            name.strip_prefix("ratatoskr-chatgpt-")
+                .or_else(|| name.strip_prefix("wrapped-"))
+        })
+    });
+    id.is_some_and(|id| Uuid::try_parse(id).is_ok())
+}
+
+/// The metadata of a listed entry, or `None` when it went since the folder was read.
+fn present(
+    metadata: std::io::Result<std::fs::Metadata>,
+) -> Result<Option<std::fs::Metadata>, BlobStoreError> {
+    match metadata {
+        Ok(metadata) => Ok(Some(metadata)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(BlobStoreError::Unavailable(error)),
+    }
 }
 
 /// Classifies a failed read. An object that is not there reads as missing; any other failure
@@ -234,17 +369,154 @@ fn read_failure(error: std::io::Error) -> BlobStoreError {
     }
 }
 
+/// Writes the whole stream into `part` and returns its digest and length.
+async fn write_part(part: &Path, mut stream: ByteStream) -> Result<(String, u64), BlobStoreError> {
+    use tokio::io::AsyncWriteExt as _;
+
+    let file = tokio::fs::File::create(part)
+        .await
+        .map_err(BlobStoreError::Unavailable)?;
+    let mut writer = tokio::io::BufWriter::new(file);
+    let mut hasher = sha2::Sha256::new();
+    let mut total: u64 = 0;
+    while let Some(chunk) = stream.next().await {
+        let chunk = chunk.map_err(BlobStoreError::Stream)?;
+        hasher.update(&chunk);
+        total = total.saturating_add(chunk.len() as u64);
+        writer
+            .write_all(&chunk)
+            .await
+            .map_err(BlobStoreError::Unavailable)?;
+    }
+    writer.flush().await.map_err(BlobStoreError::Unavailable)?;
+    Ok((hex::encode(hasher.finalize()), total))
+}
+
+/// Gives the bytes of `part` their final address.
+///
+/// Publish is create-new: an existing digest is never rewritten, so identical bytes deduplicate
+/// onto the same immutable object. Its file becomes new, because the caller has no row for it yet
+/// and [`BlobSweeper`](crate::blob_sweep::BlobSweeper) goes by the age.
+async fn publish_part(part: &Path, root: &Path, hex: &str) -> Result<(), BlobStoreError> {
+    let Some((directory, remainder)) = hex.split_at_checked(2) else {
+        return Err(BlobStoreError::Missing);
+    };
+    let folder = root.join("sha256").join(directory);
+    tokio::fs::create_dir_all(&folder)
+        .await
+        .map_err(BlobStoreError::Unavailable)?;
+    let destination = folder.join(remainder);
+    match tokio::fs::hard_link(part, &destination).await {
+        Ok(()) => return Ok(()),
+        Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+        Err(error) => return Err(BlobStoreError::Unavailable(error)),
+    }
+    let renewed = tokio::task::spawn_blocking(move || {
+        std::fs::File::open(destination).and_then(|file| file.set_modified(SystemTime::now()))
+    })
+    .await
+    .map_err(|error| BlobStoreError::Unavailable(std::io::Error::other(error)))?;
+    match renewed {
+        Ok(()) => Ok(()),
+        // Erased since. Whoever registers the blob proves under its lock that it is there.
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(()),
+        Err(error) => Err(BlobStoreError::Unavailable(error)),
+    }
+}
+
 impl BlobBackend for LocalFsBackend {
     fn holds(&self, digest_hex: &str) -> bool {
-        digest_hex
-            .split_at_checked(2)
-            .is_some_and(|(directory, rest)| {
-                self.root
-                    .join("sha256")
-                    .join(directory)
-                    .join(rest)
-                    .is_file()
-            })
+        self.digest_path(digest_hex)
+            .is_ok_and(|path| path.is_file())
+    }
+
+    fn stored(&self, digest_hex: &str) -> Result<(u64, SystemTime), BlobStoreError> {
+        let metadata =
+            std::fs::symlink_metadata(self.digest_path(digest_hex)?).map_err(read_failure)?;
+        let written = metadata.modified().map_err(BlobStoreError::Unavailable)?;
+        Ok((metadata.len(), written))
+    }
+
+    fn renew(&self, digest_hex: &str, written: SystemTime) -> Result<(), BlobStoreError> {
+        std::fs::File::open(self.digest_path(digest_hex)?)
+            .and_then(|file| file.set_modified(written))
+            .map_err(read_failure)
+    }
+
+    fn is_zip(&self, digest_hex: &str) -> Result<bool, BlobStoreError> {
+        use std::io::Read as _;
+
+        let mut head = Vec::new();
+        std::fs::File::open(self.digest_path(digest_hex)?)
+            .and_then(|file| file.take(4).read_to_end(&mut head))
+            .map_err(read_failure)?;
+        Ok(matches!(head.as_slice(), b"PK\x03\x04" | b"PK\x05\x06"))
+    }
+
+    fn folders(&self) -> Result<Listing<String>, BlobStoreError> {
+        let (mut names, mut unrecognized) = (Vec::new(), 0);
+        for entry in std::fs::read_dir(self.root.join("sha256")).map_err(read_failure)? {
+            let entry = entry.map_err(BlobStoreError::Unavailable)?;
+            let is_folder = entry
+                .file_type()
+                .map_err(BlobStoreError::Unavailable)?
+                .is_dir();
+            match entry.file_name().into_string() {
+                Ok(name) if is_folder && is_lower_hex(&name, 2) => names.push(name),
+                _ => unrecognized += 1,
+            }
+        }
+        Ok(Listing {
+            names,
+            unrecognized,
+        })
+    }
+
+    fn objects(&self, folder: &str) -> Result<Listing<(String, SystemTime)>, BlobStoreError> {
+        let (mut names, mut unrecognized) = (Vec::new(), 0);
+        for entry in
+            std::fs::read_dir(self.root.join("sha256").join(folder)).map_err(read_failure)?
+        {
+            let entry = entry.map_err(BlobStoreError::Unavailable)?;
+            let Some(metadata) = present(entry.metadata())? else {
+                continue;
+            };
+            let written = metadata.modified().map_err(BlobStoreError::Unavailable)?;
+            match entry.file_name().into_string() {
+                Ok(name) if metadata.is_file() && is_lower_hex(&name, 62) => {
+                    names.push((format!("{folder}{name}"), written));
+                }
+                _ => unrecognized += 1,
+            }
+        }
+        Ok(Listing {
+            names,
+            unrecognized,
+        })
+    }
+
+    fn erase_staging(&self, limit: SystemTime) -> Result<ErasedStaging, BlobStoreError> {
+        let mut outcome = ErasedStaging::default();
+        let entries = match std::fs::read_dir(self.root.join("staging")) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => return Ok(outcome),
+            Err(error) => return Err(BlobStoreError::Unavailable(error)),
+        };
+        for entry in entries {
+            let entry = entry.map_err(BlobStoreError::Unavailable)?;
+            let Some(metadata) = present(entry.metadata())? else {
+                continue;
+            };
+            let ours =
+                metadata.is_file() && entry.file_name().to_str().is_some_and(is_staging_name);
+            if !ours {
+                outcome.unrecognized += 1;
+            } else if metadata.modified().map_err(BlobStoreError::Unavailable)? < limit {
+                std::fs::remove_file(entry.path()).map_err(BlobStoreError::Unavailable)?;
+                outcome.erased += 1;
+            }
+        }
+        Ok(outcome)
     }
 
     fn staging(&self) -> PathBuf {
@@ -269,88 +541,33 @@ impl BlobBackend for LocalFsBackend {
     fn receive(
         &self,
         media_type: MediaType,
-        mut stream: ByteStream,
+        stream: ByteStream,
     ) -> BackendFuture<Result<BlobRef, BlobStoreError>> {
         let root = self.root.clone();
         let owner = self.owner.clone();
         Box::pin(async move {
-            use tokio::io::AsyncWriteExt as _;
-
             let staging = root.join("staging");
             tokio::fs::create_dir_all(&staging)
                 .await
                 .map_err(BlobStoreError::Unavailable)?;
-
             let part = staging.join(format!("ratatoskr-chatgpt-{}.part", Uuid::now_v7()));
-            let file = tokio::fs::File::create(&part)
-                .await
-                .map_err(BlobStoreError::Unavailable)?;
-            let mut writer = tokio::io::BufWriter::new(file);
-            let mut hasher = sha2::Sha256::new();
-            let mut total: u64 = 0;
-
-            let mut outcome = Ok(());
-            while outcome.is_ok() {
-                let Some(item) = stream.next().await else {
-                    break;
-                };
-                let chunk = match item {
-                    Ok(chunk) => chunk,
-                    Err(error) => {
-                        outcome = Err(BlobStoreError::Stream(error));
-                        break;
-                    }
-                };
-                hasher.update(&chunk);
-                total = total.saturating_add(chunk.len() as u64);
-                if let Err(error) = writer.write_all(&chunk).await {
-                    outcome = Err(BlobStoreError::Unavailable(error));
-                }
+            let published = async {
+                let (hex, length_bytes) = write_part(&part, stream).await?;
+                publish_part(&part, &root, &hex).await?;
+                Ok((hex, length_bytes))
             }
-
-            let flushed = writer.flush().await.map_err(BlobStoreError::Unavailable);
-            drop(writer);
-            flushed?;
-
-            if let Err(error) = outcome {
-                // An interrupted write leaves no final object: the part file
-                // dies with the attempt.
-                let _ = tokio::fs::remove_file(&part).await;
-                return Err(error);
-            }
-
-            let hex = hex::encode(hasher.finalize());
-            let Some((directory, remainder)) = hex.split_at_checked(2) else {
-                return Err(BlobStoreError::Missing);
-            };
-            let destination = root.join("sha256").join(directory).join(remainder);
-            if let Some(parent) = destination.parent() {
-                tokio::fs::create_dir_all(parent)
-                    .await
-                    .map_err(BlobStoreError::Unavailable)?;
-            }
-
-            // Publish is create-new: an existing digest is never rewritten, so
-            // identical bytes deduplicate onto the same immutable object.
-            match tokio::fs::hard_link(&part, &destination).await {
-                Ok(()) => {}
-                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
-                Err(error) => {
-                    let _ = tokio::fs::remove_file(&part).await;
-                    return Err(BlobStoreError::Unavailable(error));
-                }
-            }
+            .await;
+            // The part file dies with the attempt, whatever its end.
             let _ = tokio::fs::remove_file(&part).await;
-
-            let hex = DigestHex::parse(&hex).map_err(|_| BlobStoreError::Missing)?;
+            let (hex, length_bytes) = published?;
             Ok(BlobRef {
                 owner_service: owner,
                 digest: ContentDigest {
                     algorithm: DigestAlgorithm::Sha256,
-                    hex,
+                    hex: DigestHex::parse(&hex).map_err(|_| BlobStoreError::Missing)?,
                 },
                 media_type,
-                length_bytes: total,
+                length_bytes,
             })
         })
     }

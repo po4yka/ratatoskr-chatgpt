@@ -9,6 +9,7 @@
 //! no commit point does a surviving row reference a missing blob and every blob not
 //! yet erased is listed in a durable item.
 
+use crate::blob_protocol::referenced_among;
 use ratatoskr_ai_archive_contracts::AiArchiveTombstone;
 use ratatoskr_identifiers::{BlobRef, CorrelationId, TenantRef, WireTimestamp};
 use sqlx::{Postgres, Transaction};
@@ -354,8 +355,17 @@ async fn recompute_blob_sharing(
     .bind(request_id)
     .fetch_all(&mut **transaction)
     .await?;
+    let mut references = Vec::with_capacity(items.len());
     for (ordinal, blob_ref) in items {
-        let (action, state) = if blob_is_referenced(transaction, &blob_ref).await? {
+        references.push((ordinal, serde_json::from_value::<BlobRef>(blob_ref)?));
+    }
+    let digests: Vec<&str> = references
+        .iter()
+        .map(|(_, blob)| blob.digest.hex.as_str())
+        .collect();
+    let named = referenced_among(transaction, &digests).await?;
+    for (ordinal, blob) in &references {
+        let (action, state) = if named.contains(blob.digest.hex.as_str()) {
             ("retain_shared", "retained")
         } else {
             ("erase", "planned")
@@ -372,30 +382,6 @@ async fn recompute_blob_sharing(
         .await?;
     }
     Ok(())
-}
-
-/// Whether any row that still exists references the bytes of this blob.
-///
-/// The digest names the bytes. Two references to one digest can differ in the media type, for
-/// example when a file of one export is the raw archive of another.
-pub(crate) async fn blob_is_referenced(
-    transaction: &mut Tx<'_>,
-    blob_ref: &serde_json::Value,
-) -> Result<bool, sqlx::Error> {
-    sqlx::query_scalar(
-        "SELECT EXISTS(
-           SELECT 1 FROM chatgpt_archive.exports WHERE blob_ref -> 'digest' = $1::jsonb -> 'digest'
-           UNION ALL
-           SELECT 1 FROM chatgpt_archive.extracted_artifacts WHERE blob_ref -> 'digest' = $1::jsonb -> 'digest'
-           UNION ALL
-           SELECT 1 FROM chatgpt_archive.assets WHERE blob_ref -> 'digest' = $1::jsonb -> 'digest'
-           UNION ALL
-           SELECT 1 FROM chatgpt_archive.content_parts WHERE blob_ref -> 'digest' = $1::jsonb -> 'digest'
-         )",
-    )
-    .bind(blob_ref)
-    .fetch_one(&mut **transaction)
-    .await
 }
 
 /// A tombstone subject of the request and the owners the ledger holds for it.

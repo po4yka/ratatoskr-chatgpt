@@ -48,6 +48,8 @@ First a content-free evidence document with the request id, the scope and the to
 
 Tests: `crates/chatgpt-archive/tests/privacy_deletion_resume.rs`, `crates/chatgpt-archive/tests/privacy_deletion_closure.rs`.
 
+A blob that an import had failed to erase before is in no inventory. [The daily pass](blob-storage.md#blobs-that-no-row-names) erases it.
+
 ## References to deleted exports
 
 - The `platform_operation_imports` and `reparse_runs` rows of a deleted export go with it, and so do the [cancels](import-cancel.md) of its operations.

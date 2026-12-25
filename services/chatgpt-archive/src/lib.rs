@@ -21,6 +21,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use ratatoskr_chatgpt_archive::admin::{RuntimeState, admin_router};
+use ratatoskr_chatgpt_archive::blob_sweep::BlobSweeper;
 use ratatoskr_chatgpt_archive::config::Config;
 use ratatoskr_chatgpt_archive::fixture_admission::FixtureAdmissionError;
 use ratatoskr_chatgpt_archive::parser_migration::ParserMigrationError;
@@ -566,6 +567,7 @@ pub async fn run(config: &Config) -> Result<(), ServiceError> {
         blob_store: blob.clone(),
         database: None,
         importer: None,
+        sweeper: None,
         event_bus: None,
         readiness: state.tasks(),
         drain_limit,
@@ -578,10 +580,13 @@ pub async fn run(config: &Config) -> Result<(), ServiceError> {
     if config.storage.database_url.is_some() {
         let database = Arc::new(Database::connect(&config.storage, &config.limits).await?);
         database.apply_schema().await?;
+        let mut sweeper = BlobSweeper::new(database.pool().clone(), blob.clone());
         if let Some(staging_root) = config.storage.receipt_staging_root.clone() {
+            sweeper = sweeper.with_receipt_staging(staging_root.clone());
             receipt_routes = Some(receipt_plane(config, &database, &blob, staging_root).await?);
             workers.importer = Some(importer(config, &database, &blob)?);
         }
+        workers.sweeper = Some(sweeper);
         workers.event_bus = event_bus(config, &database);
         workers.database = Some(database);
     }

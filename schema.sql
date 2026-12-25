@@ -13,6 +13,17 @@
 
 CREATE SCHEMA IF NOT EXISTS chatgpt_archive;
 
+-- One row: when this definition was applied first. A file of the blob store from before that time
+-- belongs to an earlier database, whose rows this one does not have.
+CREATE TABLE IF NOT EXISTS chatgpt_archive.database_origin (
+    singleton     BOOLEAN PRIMARY KEY DEFAULT true CHECK (singleton),
+    created_at    TIMESTAMPTZ NOT NULL DEFAULT now(),
+    -- When the last complete pass of the blob sweep began. In a restored database it is as old as
+    -- the backup.
+    last_sweep_at TIMESTAMPTZ
+);
+INSERT INTO chatgpt_archive.database_origin DEFAULT VALUES ON CONFLICT DO NOTHING;
+
 -- The ChatGPT account or workspace an archive belongs to.
 CREATE TABLE IF NOT EXISTS chatgpt_archive.accounts (
     id              UUID PRIMARY KEY,
