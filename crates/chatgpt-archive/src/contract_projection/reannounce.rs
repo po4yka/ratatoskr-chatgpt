@@ -243,7 +243,7 @@ pub(super) struct RetainedImport {
     pub(super) export_id: Uuid,
     archive_id: Uuid,
     /// The owner the retained archive was announced under (XR-021 CONTRACTS.md R5-06 rule 3).
-    owner: TenantRef,
+    pub(super) owner: TenantRef,
     source_export: BlobRef,
     imported_at: WireTimestamp,
     parser: Option<(ParserName, ParserVersion)>,
@@ -374,28 +374,11 @@ pub(crate) async fn reannounce(
     .fetch_all(&mut **transaction)
     .await?;
     for row in rows {
-        let id = row.0;
-        let stamp = row.5.clone().zip(row.6.clone());
-        let Some(export_id) = earliest_retained(transaction, "project", id).await? else {
-            continue;
-        };
-        let Some(import) =
-            RetainedImport::load(transaction, export_id, deletion.tombstoned_at).await?
+        let Some((import, event)) =
+            retained_project(transaction, deletion.tombstoned_at, row).await?
         else {
             continue;
         };
-        let base = import.base(stamp.as_ref().map(|(n, v)| (n.as_str(), v.as_str())))?;
-        let ProjectFact {
-            project,
-            provenance,
-            digest,
-        } = project_fact(row, &base)?;
-        let event = NormalizedArchiveEvent::project_updated(&AiProjectUpdated {
-            import_provenance: provenance,
-            project,
-            content_digest: digest,
-            extensions: Extensions::new(),
-        })?;
         enqueue(transaction, deletion, &import, event, &mut ordinal).await?;
     }
     for row in messages::conversation_rows_of(transaction, &survivors.conversations).await? {
@@ -404,14 +387,52 @@ pub(crate) async fn reannounce(
         else {
             continue;
         };
-        let event = NormalizedArchiveEvent::conversation_updated(&AiConversationUpdated {
-            import_provenance: fact.provenance,
-            conversation: fact.conversation,
-            extensions: Extensions::new(),
-        })?;
+        let event = conversation_updated(fact)?;
         enqueue(transaction, deletion, &import, event, &mut ordinal).await?;
     }
     Ok(())
+}
+
+/// The fact of a project as its row now stands, with the archive that is the evidence of its
+/// content. `None` when no archive that holds it was ever announced.
+pub(super) async fn retained_project(
+    transaction: &mut Tx<'_>,
+    unannounced: WireTimestamp,
+    row: ProjectRow,
+) -> Result<Option<(RetainedImport, NormalizedArchiveEvent)>, ProjectionError> {
+    let Some(export_id) = earliest_retained(transaction, "project", row.0).await? else {
+        return Ok(None);
+    };
+    let Some(import) = RetainedImport::load(transaction, export_id, unannounced).await? else {
+        return Ok(None);
+    };
+    let stamp = row.5.clone().zip(row.6.clone());
+    let base = import.base(stamp.as_ref().map(|(n, v)| (n.as_str(), v.as_str())))?;
+    let ProjectFact {
+        project,
+        provenance,
+        digest,
+    } = project_fact(row, &base)?;
+    let event = NormalizedArchiveEvent::project_updated(&AiProjectUpdated {
+        import_provenance: provenance,
+        project,
+        content_digest: digest,
+        extensions: Extensions::new(),
+    })?;
+    Ok(Some((import, event)))
+}
+
+/// The fact of a conversation that Knowledge heard of before.
+pub(super) fn conversation_updated(
+    fact: ConversationFact,
+) -> Result<NormalizedArchiveEvent, ProjectionError> {
+    Ok(NormalizedArchiveEvent::conversation_updated(
+        &AiConversationUpdated {
+            import_provenance: fact.provenance,
+            conversation: fact.conversation,
+            extensions: Extensions::new(),
+        },
+    )?)
 }
 
 /// A conversation as its row now stands, with the archive that is the evidence of its content.

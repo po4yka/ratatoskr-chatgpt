@@ -37,6 +37,7 @@ use ratatoskr_chatgpt_archive::receipt::auth::ConfigTenantAuthenticator;
 use ratatoskr_chatgpt_archive::receipt::http::{ReceiptApiState, router as receipt_router};
 use ratatoskr_chatgpt_archive::receipt::pg::PostgresReceiptRepository;
 use ratatoskr_chatgpt_archive::reparse::ReparseError;
+use ratatoskr_chatgpt_archive::restatements;
 use ratatoskr_chatgpt_archive::{
     ArchiveReceiver, BlobStore, InitialImportWorker, OwnerResolver, ParserId, ParserRegistry,
     init_telemetry,
@@ -611,7 +612,7 @@ pub async fn run(config: &Config) -> Result<(), ServiceError> {
     Ok(())
 }
 
-/// The receipt routes and the read routes, after the receipts that an earlier process left unfinished are settled.
+/// The receipt routes, the read routes and the internal route of a restatement, after the receipts that an earlier process left unfinished are settled.
 async fn receipt_plane(
     config: &Config,
     database: &Database,
@@ -633,7 +634,15 @@ async fn receipt_plane(
     let accounts = &config.receipt.platform_accounts;
     let receipt = ReceiptApiState::new_with_platform_account_ids(receiver, authenticator, accounts);
     let reads = read_routes::router(database.pool().clone(), accounts);
-    Ok(receipt_router(Arc::new(receipt)).merge(reads))
+    let restatements = restatements::router(
+        database.pool().clone(),
+        blob.clone(),
+        accounts,
+        config.receipt.max_event_bytes,
+    );
+    Ok(receipt_router(Arc::new(receipt))
+        .merge(reads)
+        .merge(restatements))
 }
 
 fn importer(

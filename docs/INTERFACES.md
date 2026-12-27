@@ -6,6 +6,8 @@ Platform upload completion, from a registered device or a browser session, impor
 
 The [read routes](specs/read-routes.md) under `/v1/chatgpt`, with which Edge shows a user their conversations, projects and imports.
 
+`POST /internal/library/restatements`, with which Edge on the same host has one unchanged [source stated again](specs/archive-fact-projection.md#restatement).
+
 ## Outbound
 
 Export received/imported/partial/failed, project/conversation/asset upsert, snapshot completed, completeness, privacy-deletion, and Knowledge indexing events plus safe progress/results.

@@ -300,6 +300,15 @@ async fn receipt_and_operator_planes_are_separate_listeners()
     let envelope: ratatoskr_error_contracts::ErrorEnvelope = serde_json::from_str(&read.body)?;
     assert_eq!(envelope.code.as_str(), "chatgpt.auth.unauthenticated");
 
+    // The refusal of an empty body, not the bare 404 of a peer that is not on this host.
+    let restatement = status_of(
+        reqwestless::exchange(receipt_port, "POST", "/internal/library/restatements").await,
+    )?;
+    assert_eq!(restatement.code, 400, "Edge is on this host");
+    let envelope: ratatoskr_error_contracts::ErrorEnvelope =
+        serde_json::from_str(&restatement.body)?;
+    assert_eq!(envelope.code.as_str(), "chatgpt.library.invalid_request");
+
     for operator_route in ["/metrics", "/health/ready", "/health/live", "/version"] {
         let on_receipt =
             status_of(reqwestless::exchange(receipt_port, "GET", operator_route).await)?;
