@@ -89,6 +89,8 @@ async fn serve(
     (listener, app): (TcpListener, Router),
     stop: CancellationToken,
 ) -> Result<(), ServiceError> {
+    // A route of the receipt plane answers only callers on this host, so it needs the peer.
+    let app = app.into_make_service_with_connect_info::<SocketAddr>();
     axum::serve(listener, app)
         .with_graceful_shutdown(stop.cancelled_owned())
         .await

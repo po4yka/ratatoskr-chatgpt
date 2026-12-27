@@ -9,14 +9,16 @@ Every classified failure is `application/json` in the fleet `ErrorEnvelope` shap
 | Status | Code | When |
 |---|---|---|
 | 400 | `chatgpt.request.invalid` | a missing or invalid header, parameter, cursor or media type, or a digest that does not match |
+| 400 | `chatgpt.library.invalid_request` | the body of a [restatement](archive-fact-projection.md#restatement) is not valid |
 | 401 | `chatgpt.auth.unauthenticated` | missing or bad credentials or claims |
 | 403 | `chatgpt.account.unmapped` | the Platform user has no archive account |
 | 404 | `chatgpt.conversation.not_found`, `chatgpt.message_part.not_found`, `chatgpt.project.not_found`, `chatgpt.import.not_found` | a [read route](read-routes.md) names an absent object or one of another user |
+| 404 | `chatgpt.library.source_not_found` | a [restatement](archive-fact-projection.md#restatement) names an absent source or one of another user |
 | 404 | `chatgpt.route.not_found` | an unknown path below `/v1/chatgpt` |
 | 405 | `chatgpt.request.method_not_allowed` | the route does not accept the method |
 | 413 | `chatgpt.request.too_large` | the archive is over the size limit |
 | 500 | `chatgpt.server.internal` | anything else |
-| 503 | `chatgpt.archive.unavailable` | the database did not answer a read route |
+| 503 | `chatgpt.archive.unavailable` | the database did not answer a read route or a restatement |
 
 - `retryable` is `true` for `503` only.
 - An unknown path outside `/v1/chatgpt` gets a bare `404` without a body.

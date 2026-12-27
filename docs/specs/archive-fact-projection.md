@@ -45,4 +45,22 @@ The owner of every fact is `user:<Platform user>` from `RATATOSKR__RECEIPT__PLAT
 
 A fact whose envelope is larger than `RATATOSKR__RECEIPT__MAX_EVENT_BYTES` is not queued. Only the [text of attachments](#attachments) is left out to make a fact fit; no word of the conversation is left out. The service logs a WARN. For an import, the [operation report](platform-operation-report.md) of the same transaction is `partially_succeeded` with the warning `ai_archive.facts.too_large`, beside `ai_archive.import.incomplete` when the import has gaps too.
 
-Tests: `crates/chatgpt-archive/tests/contract_projection.rs`, `crates/chatgpt-archive/tests/chatgpt_export_import.rs`, `crates/chatgpt-archive/tests/normalized_events.rs`, `crates/chatgpt-archive/tests/cumulative_exports.rs`, `crates/chatgpt-archive/tests/newer_content.rs`, `crates/chatgpt-archive/tests/attachment_facts.rs`, `crates/chatgpt-archive/tests/message_text_facts.rs`.
+## Restatement
+
+Knowledge deletes what it holds when a user deletes the item from the library. When the user brings the item back, Knowledge asks for the present content again, because an import of unchanged content announces nothing.
+
+- `POST /internal/library/restatements` on the receipt listener takes `{"owner": "<uuid>", "family": "ai_archive_conversation", "source_id": "<uuid>"}`, or the family `ai_archive_project`. The id is the `ai_conversation_id` or the `ai_project_id` of the facts. Another member, another family or a malformed id gets 400 `chatgpt.library.invalid_request`.
+- It answers only a loopback peer. Any other peer, and a peer that is not known, gets the answer of an unknown route: 404 with an empty body. Edge does not proxy the route.
+
+| Answer | When |
+|---|---|
+| 200 `{"state": "stated"}` | One `ai_archive.conversation.updated.v1` or `ai_archive.project.updated.v1` with the present content is queued. It has a new event id and the present time |
+| 200 `{"state": "unavailable"}` | The archive that is the evidence of the content was never announced, or was announced to another user before the mapping changed, or the fact is over the [size limit](#size-limit) |
+| 404 `chatgpt.library.source_not_found` | The source is unknown, of another user or deleted, or the user has no account in the mapping. The answers are equal |
+| 503 `chatgpt.archive.unavailable` | The database or the blob storage failed, or an import or a deletion of the account kept the caller waiting for more than 5 s. Nothing was queued |
+
+- Each call queues a fact, also the second one for the same content. The fact is built from the stored rows with the rules above, names the earliest archive that shows the present content, and goes with that archive when it is deleted.
+- Only the named source goes out. The conversations of a project, the project of a conversation and the archive are not announced with it.
+- No row but the one of the outbox is written, so the next import still compares with the same content.
+
+Tests: `crates/chatgpt-archive/tests/contract_projection.rs`, `crates/chatgpt-archive/tests/library_restatements.rs`, `crates/chatgpt-archive/tests/chatgpt_export_import.rs`, `crates/chatgpt-archive/tests/normalized_events.rs`, `crates/chatgpt-archive/tests/cumulative_exports.rs`, `crates/chatgpt-archive/tests/newer_content.rs`, `crates/chatgpt-archive/tests/attachment_facts.rs`, `crates/chatgpt-archive/tests/message_text_facts.rs`.

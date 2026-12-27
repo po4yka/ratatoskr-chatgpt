@@ -13,9 +13,11 @@
 mod attachments;
 mod messages;
 mod reannounce;
+mod restate;
 mod texts;
 
 pub(crate) use reannounce::{Deletion, Survivors, find_survivors, reannounce};
+pub(crate) use restate::{Family, Restatement, restate};
 
 use reannounce::retained_conversation;
 

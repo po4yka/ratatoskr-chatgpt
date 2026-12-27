@@ -81,6 +81,7 @@ pub mod receipt;
 pub mod reconciliation;
 mod record_restore;
 pub mod reparse;
+pub mod restatements;
 mod stream_erasure;
 pub use contract_projection::ProjectionError;
 pub use initial_import::InitialImportWorker;

@@ -152,12 +152,17 @@ pub enum FailureKind {
     ProjectNotFound,
     /// The import does not exist.
     ImportNotFound,
+    /// The source that Knowledge asked to have stated again is not there, or is not of the named
+    /// user.
+    SourceNotFound,
     /// The credential or claims are well formed and name a principal this deployment does not
     /// set up for archive import. Distinct from [`Self::Unauthenticated`] on purpose: a caller
     /// that treats 401 as a rejected device credential must never see this case as one.
     AccountUnmapped,
     /// A header, a parameter or the body is not what the route accepts.
     InvalidRequest,
+    /// The body of a request to state a source again is not what the route accepts.
+    InvalidRestatement,
     /// The declared or received archive size exceeds the accepted maximum.
     PayloadTooLarge,
     /// A read could not reach the archive database.
@@ -167,14 +172,16 @@ pub enum FailureKind {
 impl FailureKind {
     /// Every kind, in status order. The array length is the documented count,
     /// so adding a variant without updating it does not compile.
-    pub const ALL: [Self; 11] = [
+    pub const ALL: [Self; 13] = [
         Self::InvalidRequest,
+        Self::InvalidRestatement,
         Self::Unauthenticated,
         Self::AccountUnmapped,
         Self::ConversationNotFound,
         Self::MessagePartNotFound,
         Self::ProjectNotFound,
         Self::ImportNotFound,
+        Self::SourceNotFound,
         Self::RouteNotFound,
         Self::MethodNotAllowed,
         Self::PayloadTooLarge,
@@ -193,9 +200,11 @@ impl FailureKind {
             Self::MessagePartNotFound => &MESSAGE_PART_NOT_FOUND,
             Self::ProjectNotFound => &PROJECT_NOT_FOUND,
             Self::ImportNotFound => &IMPORT_NOT_FOUND,
+            Self::SourceNotFound => &SOURCE_NOT_FOUND,
             Self::Unavailable => &UNAVAILABLE,
             Self::PayloadTooLarge => &PAYLOAD_TOO_LARGE,
             Self::InvalidRequest => &INVALID_REQUEST,
+            Self::InvalidRestatement => &INVALID_RESTATEMENT,
         }
     }
 }
@@ -215,8 +224,10 @@ impl FailureKind {
             Self::MessagePartNotFound => "message_part_not_found",
             Self::ProjectNotFound => "project_not_found",
             Self::ImportNotFound => "import_not_found",
+            Self::SourceNotFound => "source_not_found",
             Self::Unavailable => "unavailable",
             Self::InvalidRequest => "invalid_request",
+            Self::InvalidRestatement => "invalid_restatement",
             Self::PayloadTooLarge => "payload_too_large",
         }
     }
@@ -343,6 +354,26 @@ static IMPORT_NOT_FOUND: LazyLock<PublicFault> = LazyLock::new(|| {
         StatusCode::NOT_FOUND,
         "chatgpt.import.not_found",
         "The import does not exist.",
+        false,
+    )
+});
+
+/// `chatgpt.library.source_not_found` — 404 for unknown, deleted and "not of this user" alike.
+static SOURCE_NOT_FOUND: LazyLock<PublicFault> = LazyLock::new(|| {
+    entry(
+        StatusCode::NOT_FOUND,
+        "chatgpt.library.source_not_found",
+        "The source does not exist.",
+        false,
+    )
+});
+
+/// `chatgpt.library.invalid_request` — 400. Not retryable: the same body fails again.
+static INVALID_RESTATEMENT: LazyLock<PublicFault> = LazyLock::new(|| {
+    entry(
+        StatusCode::BAD_REQUEST,
+        "chatgpt.library.invalid_request",
+        "The request to state a source again is not valid.",
         false,
     )
 });
