@@ -47,7 +47,7 @@ A fact whose envelope is larger than `RATATOSKR__RECEIPT__MAX_EVENT_BYTES` is no
 
 ## Restatement
 
-Knowledge deletes what it holds when a user deletes the item from the library. When the user brings the item back, Knowledge asks for the present content again, because an import of unchanged content announces nothing.
+Knowledge deletes what it holds when a user deletes the item from the library. When the user brings the item back, Edge first calls `POST /internal/library/returns` of Knowledge and then the route below, because an import of unchanged content announces nothing.
 
 - `POST /internal/library/restatements` on the receipt listener takes `{"owner": "<uuid>", "family": "ai_archive_conversation", "source_id": "<uuid>"}`, or the family `ai_archive_project`. The id is the `ai_conversation_id` or the `ai_project_id` of the facts. Another member, another family or a malformed id gets 400 `chatgpt.library.invalid_request`.
 - It answers only a loopback peer. Any other peer, and a peer that is not known, gets the answer of an unknown route: 404 with an empty body. Edge does not proxy the route.

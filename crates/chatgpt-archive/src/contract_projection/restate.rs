@@ -1,6 +1,7 @@
 //! States one unchanged project or conversation again.
 //!
-//! Knowledge asks for it when a user brings a deleted item back to the library. An import that
+//! Edge asks for it when a user brings a deleted item back to the library, and Knowledge consumes the
+//! fact. An import that
 //! reads the same content is no news and queues nothing, so this path builds the fact from the
 //! stored rows and queues it past that comparison. It writes nothing else.
 

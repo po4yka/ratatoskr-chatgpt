@@ -335,6 +335,41 @@ async fn a_restated_fact_goes_with_the_archive_that_it_names() {
 }
 
 #[tokio::test]
+async fn a_source_whose_first_archive_was_deleted_names_the_one_that_still_has_it() {
+    let (sender, source) = one_conversation().await;
+    let account = id_of(&sender, "SELECT account_id FROM chatgpt_archive.exports").await;
+    let first = id_of(&sender, "SELECT ai_archive_id FROM chatgpt_archive.exports").await;
+    sender
+        .import(&export(&[
+            ("talk", "An invented line"),
+            ("other", "Beside it"),
+        ]))
+        .await;
+    let scope = PrivacyDeletionScope::Archive {
+        ai_archive_id: first,
+    };
+    sender.fixture.delete(account, scope).await;
+    let kept = id_of(&sender, "SELECT ai_archive_id FROM chatgpt_archive.exports").await;
+    assert_ne!(kept, first);
+
+    let answer = restate(&owned(&sender), user(), CONVERSATION, source).await;
+    assert_eq!(answer, state("stated"));
+
+    let stated = facts(&sender, source).await.pop().expect("a fact");
+    let again: AiConversationUpdated = stated.payload_as().expect("the restated fact");
+    assert_eq!(again.import_provenance.ai_archive_id.0, kept);
+    let imported_at = sender
+        .texts(
+            "SELECT payload #>> '{payload,imported_at}' FROM chatgpt_archive.outbox_events
+             WHERE payload ->> 'event_type' = 'ai_archive.archive.imported.v1'",
+        )
+        .await;
+    let named = serde_json::to_value(again.import_provenance.imported_at).expect("an instant");
+    assert_eq!(json!(imported_at), json!([named]));
+    sender.finish().await;
+}
+
+#[tokio::test]
 async fn a_wrong_body_is_refused_and_other_peers_see_no_route() {
     let (sender, source) = one_conversation().await;
     let router = owned(&sender);

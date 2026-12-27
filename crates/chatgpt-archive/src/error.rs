@@ -152,7 +152,7 @@ pub enum FailureKind {
     ProjectNotFound,
     /// The import does not exist.
     ImportNotFound,
-    /// The source that Knowledge asked to have stated again is not there, or is not of the named
+    /// The source that Edge asked to have stated again is not there, or is not of the named
     /// user.
     SourceNotFound,
     /// The credential or claims are well formed and name a principal this deployment does not

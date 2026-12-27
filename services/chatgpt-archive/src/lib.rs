@@ -612,7 +612,7 @@ pub async fn run(config: &Config) -> Result<(), ServiceError> {
     Ok(())
 }
 
-/// The receipt routes, the read routes and the route for Knowledge, after the receipts that an earlier process left unfinished are settled.
+/// The receipt routes, the read routes and the internal route of a restatement, after the receipts that an earlier process left unfinished are settled.
 async fn receipt_plane(
     config: &Config,
     database: &Database,
